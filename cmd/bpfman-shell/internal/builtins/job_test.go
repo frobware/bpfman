@@ -217,37 +217,30 @@ func TestJobWait_NonZeroExitProducesNotOk(t *testing.T) {
 	assert.Equal(t, 7, env.ExitCode)
 }
 
-func TestJobWait_ContextCancelReturnsNotOk(t *testing.T) {
+func TestJobWait_ContextCancelReturnsError(t *testing.T) {
 	t.Parallel()
 
-	val, err := startCall(t, []runtime.Arg{
-		runtime.WordArg{Text: "sh"},
-		runtime.WordArg{Text: "-c"},
-		runtime.WordArg{Text: "sleep 60"},
-	})
-	require.NoError(t, err)
-	job := val.Origin().(*runtime.Job)
+	for _, name := range []string{"running", "completed"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	// Cancel the wait's context before the long sleep
-	// finishes. wait should return promptly with a not-ok
-	// envelope citing the cancellation reason. The
-	// underlying process keeps running until syscall.Kill or
-	// the start ctx ends; tests clean up by killing
-	// directly.
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	env, err := WaitEnvelope(ctx, []runtime.Arg{
-		runtime.StructuredValueArg{Name: "job", Value: val},
-	})
-	require.NoError(t, err)
-	assert.False(t, env.OK())
-	assert.Equal(t, -1, env.ExitCode)
-	assert.Contains(t, env.Stderr, "context canceled")
+			done := make(chan struct{})
+			if name == "completed" {
+				close(done)
+			}
+			job := &runtime.Job{Done: done, ExitCode: 7}
+			cause := fmt.Errorf("interrupted by signal: %w", context.Canceled)
+			ctx, cancel := context.WithCancelCause(t.Context())
+			cancel(cause)
 
-	// Tear down the still-running process so the test does
-	// not leak a sleep into the suite.
-	_ = syscall.Kill(-job.PID, syscall.SIGKILL)
-	waitForJob(t, job)
+			env, err := WaitEnvelope(ctx, []runtime.Arg{
+				runtime.StructuredValueArg{Value: runtime.ValueFromJob(job)},
+			})
+			require.ErrorIs(t, err, cause)
+			assert.Equal(t, runtime.Envelope{}, env)
+			assert.False(t, job.IsManaged())
+		})
+	}
 }
 
 func TestJobStart_ContextCancelInterruptsGrandchildInProcessGroup(t *testing.T) {

@@ -65,6 +65,36 @@ fn interrupt_cancels_foreground_process_and_drains_defers() -> io::Result<()> {
 }
 
 #[test]
+fn interrupted_wait_cannot_satisfy_a_failure_assertion() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let marker = dir.path().join("worker");
+    let mut shell = Command::new(env!("CARGO_BIN_EXE_bpfman-shell"))
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(fs::File::create(&marker)?)
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdin = shell
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("missing stdin"))?;
+    stdin.write_all(
+        b"guard worker <- start sleep 30\ndefer kill $worker\ndefer touch cleaned\nprint $worker.pid\nassert fail wait $worker\nprint after\n",
+    )?;
+    drop(stdin);
+    let worker = wait_for_pid_file(&mut shell, &marker)?;
+    rustix::process::kill_process(process_id(shell.id())?, rustix::process::Signal::INT)?;
+    let output = shell.wait_with_output()?;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(":5:1: interrupted by signal"), "{stderr}");
+    assert_eq!(fs::read_to_string(marker)?, format!("{worker}\n"));
+    assert!(dir.path().join("cleaned").exists());
+    assert!(!Path::new("/proc").join(worker.to_string()).exists());
+    Ok(())
+}
+
+#[test]
 fn second_signal_exits_during_a_deferred_command() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut shell = Command::new(env!("CARGO_BIN_EXE_bpfman-shell"))

@@ -322,9 +322,10 @@ func resolveAdapterArgs(name string, args []runtime.Arg) ([]string, []runtime.Ar
 // captured-result Envelope from those fields. If the job had
 // already completed before wait was called the select returns
 // immediately with the cached values, so a job that exited
-// between 'start' and 'wait' does not lose its result.
+// between 'start' and 'wait' does not lose its result. Cancellation
+// returns the context's cause and leaves the job's management state intact.
 //
-// The job is marked Managed regardless of outcome: the script
+// Once the wait observes an exit, the job is marked Managed: the script
 // has acknowledged the lifecycle, even if the result is a
 // non-ok envelope. Scope-exit uses Managed to distinguish
 // observed jobs from leaked ones.
@@ -347,10 +348,10 @@ func WaitEnvelope(ctx context.Context, args []runtime.Arg) (runtime.Envelope, er
 	select {
 	case <-job.Done:
 	case <-ctx.Done():
-		return runtime.Envelope{
-			ExitCode: -1,
-			Stderr:   ctx.Err().Error(),
-		}, nil
+	}
+	// Cancellation wins if the job exits as the wait is interrupted.
+	if err := context.Cause(ctx); err != nil {
+		return runtime.Envelope{}, fmt.Errorf("wait: %w", err)
 	}
 	job.MarkManaged()
 

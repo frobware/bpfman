@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bpfman/bpfman/cmd/bpfman-shell/driver"
+	"github.com/bpfman/bpfman/cmd/bpfman-shell/shell/ir"
 	"github.com/bpfman/bpfman/cmd/bpfman-shell/shell/runtime"
 	"github.com/bpfman/bpfman/cmd/internal/cli"
 )
@@ -133,6 +134,32 @@ func TestScriptRun_NegativeCommandStatusRequiresAnOutcome(t *testing.T) {
 			assert.Contains(t, stderr, missing)
 		})
 	}
+}
+
+func TestScriptRun_InterruptedWaitCannotSatisfyFailureAssertion(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	var stdout, stderr bytes.Buffer
+	script := "guard worker <- start sleep 30\ndefer kill $worker\ndefer print cleaned\nassert fail wait $worker\nprint after\n"
+	err := driver.Run(ctx, driver.Config{
+		CLI:          &cli.CLI{Out: &stdout, Err: &stderr},
+		LineReader:   driver.NewScannerReader(strings.NewReader(script), nil),
+		Session:      runtime.NewSession(),
+		File:         "<stdin>",
+		Fallback:     commandFallback,
+		BindFallback: bindCommandFallback,
+		MakeAssert: func(cli *cli.CLI, session *runtime.Session) func(*ir.Assert, *runtime.Env) error {
+			runAssert := makeExecAssert(cli, session)
+			return func(a *ir.Assert, env *runtime.Env) error {
+				cancel(errInterrupted)
+				return runAssert(a, env)
+			}
+		},
+	})
+	require.ErrorIs(t, err, errInterrupted, stderr.String())
+	assert.Equal(t, "cleaned\n", stdout.String())
 }
 
 func TestScriptRun_CommandLookupPreservesPermissionFailure(t *testing.T) {

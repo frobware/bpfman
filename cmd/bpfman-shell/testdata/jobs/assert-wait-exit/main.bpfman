@@ -1,0 +1,5 @@
+guard p <- start sh -c "exit 7"
+assert fail wait $p
+let result <- wait $p
+assert $result.exit_code == 7
+print after

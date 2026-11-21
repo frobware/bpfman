@@ -9,6 +9,10 @@ func TestScriptRun_JobWorkflowFixtureMatrix(t *testing.T) {
 
 	cases := []fixtureWorkflowCase{
 		{
+			name:    "assert_wait_exit",
+			fixture: "jobs/assert-wait-exit",
+		},
+		{
 			name:    "helper_return_wait",
 			fixture: "jobs/helper-return-wait",
 		},

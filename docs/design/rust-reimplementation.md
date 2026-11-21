@@ -8815,3 +8815,20 @@ publishes exit code 7 in its result envelope. Go race tests and lint passed.
 The full Rust gate passed all 92 kernel cases. Both shells passed the
 shared file and local-image corpus, and all four shell and CLI pairings
 passed in file mode with the existing Go clsact skip.
+
+### Interrupted job waits
+
+Go propagates the wait context's cancellation cause as an error and leaves
+the job available for cleanup. Cancellation takes precedence if the job
+has already published an outcome when the canceled wait checks it. A Go
+workflow regression cancels at assertion dispatch and verifies that
+`assert fail wait` stops the script and runs defers. A Rust CLI regression
+checks the same contract with SIGINT. A shared workflow fixture verifies
+that a real exit status of 7 still satisfies `assert fail wait` and remains
+available to a subsequent wait.
+
+The Go regressions failed against the previous implementation. Both rebuilt
+shells reported real SIGINT and SIGTERM, ran defers, and reaped the worker.
+Go race tests and lint passed. The Rust gate passed all 92 kernel cases.
+Both shells passed the shared file and local-image corpus, and all four
+shell and CLI pairings passed in file mode with the existing Go clsact skip.
