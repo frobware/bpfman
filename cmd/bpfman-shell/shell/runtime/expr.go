@@ -108,7 +108,7 @@ type Env struct {
 	// the chance to mark Managed first) and reports any
 	// unmanaged entries. Saved/restored alongside defers so
 	// nested scopes compose.
-	jobs *[]*Job
+	jobs *[]jobEntry
 
 	// Trace, when non-nil, is invoked just before a statement
 	// executes (and again when a deferred command fires at scope
@@ -533,47 +533,44 @@ func (e *Env) RegisterJob(j *Job) {
 	if e.jobs == nil {
 		return
 	}
-	*e.jobs = append(*e.jobs, j)
+	*e.jobs = append(*e.jobs, jobEntry{job: j})
 }
 
-// ActiveJobs returns a snapshot of the jobs registered in the
-// innermost active job scope, in registration order. The slice
-// is a fresh copy so callers may sort or filter without
-// disturbing the registry. Outside any job scope the result is
-// nil. Used by the 'jobs' builtin to list everything alive in
-// the current session.
+type jobEntry struct {
+	job    *Job
+	hidden bool
+}
+
+// ActiveJobs returns a snapshot of the jobs visible in the active scope.
 func (e *Env) ActiveJobs() []*Job {
 	if e.jobs == nil {
 		return nil
 	}
-	out := make([]*Job, len(*e.jobs))
-	copy(out, *e.jobs)
+	out := make([]*Job, 0, len(*e.jobs))
+	for _, entry := range *e.jobs {
+		if !entry.hidden {
+			out = append(out, entry.job)
+		}
+	}
 	return out
 }
 
-// ReapJobs removes every job from the active job scope's
-// registry for which shouldReap returns true. Registration
-// order is preserved for survivors. Outside any job scope
-// the call is a no-op. Used by the 'reap' builtin to drop
-// completed entries while leaving running jobs alone; the
-// predicate shape lets callers choose their own definition
-// of 'done' (closed Done channel, Managed flag, both, ...).
+// ReapJobs hides matching jobs from the active scope's listing.
+// Unmanaged jobs remain tracked until scope exit or a later reap
+// after the script has acknowledged them through wait or kill.
 func (e *Env) ReapJobs(shouldReap func(*Job) bool) {
 	if e.jobs == nil {
 		return
 	}
 	src := *e.jobs
 	dst := src[:0]
-	for _, j := range src {
-		if !shouldReap(j) {
-			dst = append(dst, j)
+	for _, entry := range src {
+		entry.hidden = entry.hidden || shouldReap(entry.job)
+		if !entry.hidden || !entry.job.IsManaged() {
+			dst = append(dst, entry)
 		}
 	}
-	// Clear any tail references so reaped jobs are not held
-	// alive by the underlying array.
-	for i := len(dst); i < len(src); i++ {
-		src[i] = nil
-	}
+	clear(src[len(dst):])
 	*e.jobs = dst
 }
 
@@ -597,7 +594,7 @@ func (e *Env) ReapJobs(shouldReap func(*Job) bool) {
 // Managed before the leak walk sees it.
 func withJobScope(env *Env, fn func() error) error {
 	saved := env.jobs
-	var jobs []*Job
+	var jobs []jobEntry
 	env.jobs = &jobs
 	bodyErr := fn()
 	env.jobs = saved
@@ -613,15 +610,15 @@ func withJobScope(env *Env, fn func() error) error {
 // driver kills silently and leaves the session counter
 // untouched. The shell layer takes no opinion -- a nil handler
 // means "nothing to do; the leak passes silently".
-func reportJobLeaks(env *Env, jobs []*Job) {
+func reportJobLeaks(env *Env, jobs []jobEntry) {
 	if env.HandleJobLeak == nil {
 		return
 	}
-	for _, j := range jobs {
-		if j.IsManaged() {
+	for _, entry := range jobs {
+		if entry.job.IsManaged() {
 			continue
 		}
-		env.HandleJobLeak(j)
+		env.HandleJobLeak(entry.job)
 	}
 }
 

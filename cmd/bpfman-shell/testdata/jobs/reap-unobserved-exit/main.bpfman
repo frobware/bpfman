@@ -1,0 +1,11 @@
+import ./lib.bpfman
+let p <- spawn_bad
+poll timeout 5s every 10ms {
+    let listing <- jobs
+    let check <- exec sh -c 'case "$1" in *"exited 7"*) exit 0;; *) exit 1;; esac' sh $listing.stdout
+    retry "waiting for job exit 7" unless $check.ok
+}
+reap
+let remaining <- jobs
+assert $remaining.stdout == ""
+print hidden

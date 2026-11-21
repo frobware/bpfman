@@ -8832,3 +8832,19 @@ shells reported real SIGINT and SIGTERM, ran defers, and reaped the worker.
 Go race tests and lint passed. The Rust gate passed all 92 kernel cases.
 Both shells passed the shared file and local-image corpus, and all four
 shell and CLI pairings passed in file mode with the existing Go clsact skip.
+
+### Job acknowledgement after reap
+
+Both shells keep an unacknowledged job subject to the scope-exit leak
+check after `reap` hides it from `jobs`. The Go registry can discard
+entries once they are both hidden and acknowledged. Existing handles can
+still acknowledge a hidden job through `wait` or `kill`.
+
+The shared regression synchronizes on `jobs` reporting exit 7, hides the
+job, verifies that the listing is empty, and expects one scope-exit leak.
+
+Go race tests and lint passed. The Rust gate passed all 92 kernel cases.
+Both shells passed the shared file and local-image corpus, and all four
+shell and CLI pairings passed in file mode with the existing Go clsact
+skip. The first Go image run saw an empty attached-program list in
+`TestProgramList_MetadataSelectors`. The full Go image rerun passed.

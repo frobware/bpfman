@@ -25,6 +25,10 @@ func TestScriptRun_JobWorkflowFixtureMatrix(t *testing.T) {
 			fixture: "jobs/jobs-reap-preserves-running",
 		},
 		{
+			name:    "reap_unobserved_exit",
+			fixture: "jobs/reap-unobserved-exit",
+		},
+		{
 			name:    "helper_leak_is_failure",
 			fixture: "jobs/helper-leak-is-failure",
 		},

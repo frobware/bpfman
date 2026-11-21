@@ -31,9 +31,8 @@ func init() {
 		Detail: "The job runs as a process-group leader so 'kill' reaches every " +
 			"descendant. Output is captured into the handle's Stdout/Stderr; " +
 			"the script reads them after 'wait' returns. " +
-			"start registers the job in the active scope's ledger; the entry " +
-			"persists through wait, kill, and beyond until an explicit 'reap' " +
-			"or the scope's leak handler at unwind. An unwaited/unkilled job " +
+			"start registers the job in the active scope's ledger. Completed jobs " +
+			"stay visible in 'jobs' until an explicit 'reap'. An unwaited/unkilled job " +
 			"is a leak (FAIL, exit 1).",
 	})
 	Register(driver.Builtin{
@@ -49,11 +48,9 @@ func init() {
 		Name: "reap", Handler: handleReap,
 		Category: driver.CategoryJobs,
 		Usage:    "reap",
-		Summary:  "Drop completed jobs from the registry; running jobs are left alone.",
-		Detail: "Always explicit: nothing reaps automatically when wait or kill " +
-			"returns, because the script may still want to inspect $job after " +
-			"the call. After 'reap', the 'jobs' listing reflects only entries " +
-			"whose process is still running.",
+		Summary:  "Hide completed jobs from the 'jobs' listing.",
+		Detail: "Existing job handles remain usable after 'reap'. Hidden jobs still " +
+			"require wait or kill before the scope exits.",
 	})
 	Register(driver.Builtin{
 		Name:     "kill",
@@ -147,10 +144,7 @@ func handleJobs(c driver.Ctx) (runtime.Value, error) {
 	return runtime.Value{}, listJobs(c.CLI, c.Env)
 }
 
-// handleReap drops completed jobs from the active scope's
-// registry. Pure mutation; the caller has already typed
-// 'jobs' to see what is there and now wants the listing
-// trimmed.
+// handleReap hides completed jobs from the active scope listing.
 func handleReap(c driver.Ctx) (runtime.Value, error) {
 	if len(c.Args) > 0 {
 		return runtime.Value{}, syntax.SpanErrorf(c.Span, "reap takes no arguments")
@@ -608,15 +602,8 @@ func listJobs(cli *cli.CLI, env *runtime.Env) error {
 	return cli.PrintOut(b.String())
 }
 
-// reapJobs drops every job from the active job scope's
-// registry whose Done channel has closed. Always explicit:
-// the user invokes 'reap' when they want the listing
-// trimmed; nothing happens automatically when a wait or kill
-// returns, because the script may still want to inspect
-// $job after observing its outcome. Running jobs are left
-// alone. Returns no output: success is silent (Unix
-// contract) and 'jobs' afterwards reflects the trimmed
-// registry.
+// reapJobs hides completed jobs from the active scope listing. The
+// scope still checks whether the script acknowledged each hidden job.
 func reapJobs(env *runtime.Env) error {
 	if env == nil {
 		return fmt.Errorf("reap requires an active shell environment")

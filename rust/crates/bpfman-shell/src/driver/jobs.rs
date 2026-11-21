@@ -206,7 +206,7 @@ impl Jobs {
         let mut leaks = Vec::new();
         let mut failures = Vec::new();
         for job in self.entries.values_mut() {
-            if job.listed && !job.managed {
+            if !job.managed {
                 leaks.push(format!(
                     "[job] FAIL {}: never waited or killed: {}",
                     job.origin, job.argv

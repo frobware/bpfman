@@ -261,7 +261,8 @@ envelope. Each script has one job registry, which reports and cleans up
 unmanaged jobs after defers. `kill` resolves signals through the same typed
 names used by preflight. The reaper sends signals while it still owns the
 process. `jobs` reads status without marking jobs managed, and `reap` hides
-completed jobs while existing handles retain their outcomes. Cancellation
+completed jobs while existing handles retain their outcomes. Hidden jobs
+remain subject to the scope-exit check until acknowledged. Cancellation
 starts during whole-program input. An initial signal interrupts an input
 or process wait and runs registered defers. A second signal exits with
 status 1 even if a defer is still running. The Go harness still defaults to

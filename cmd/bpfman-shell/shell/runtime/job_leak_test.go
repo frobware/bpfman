@@ -297,6 +297,25 @@ func TestEnv_ReapJobsKeepsRunningDropsCompleted(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestEnv_ReapJobsPreservesAcknowledgementThroughScopeExit(t *testing.T) {
+	t.Parallel()
+
+	var leaks []*Job
+	env := &Env{HandleJobLeak: func(job *Job) { leaks = append(leaks, job) }}
+	unobserved := &Job{Done: closedDone(), ExitCode: 7}
+	observedLater := &Job{Done: closedDone()}
+	require.NoError(t, withJobScope(env, func() error {
+		env.RegisterJob(unobserved)
+		env.RegisterJob(observedLater)
+		env.ReapJobs(func(*Job) bool { return true })
+		assert.Empty(t, env.ActiveJobs())
+		observedLater.MarkManaged()
+		return nil
+	}))
+	require.Len(t, leaks, 1)
+	assert.Same(t, unobserved, leaks[0])
+}
+
 func TestEnv_ReapJobsOutsideScopeIsNoop(t *testing.T) {
 	t.Parallel()
 

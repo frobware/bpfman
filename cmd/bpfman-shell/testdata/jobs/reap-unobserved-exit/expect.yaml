@@ -1,0 +1,6 @@
+err_text: 1 job(s) leaked
+stdout_lines:
+  - hidden
+stderr_contains:
+  - "never waited or killed"
+job_leaks: 1
