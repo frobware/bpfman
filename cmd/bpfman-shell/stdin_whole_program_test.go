@@ -162,6 +162,35 @@ func TestScriptRun_InterruptedWaitCannotSatisfyFailureAssertion(t *testing.T) {
 	assert.Equal(t, "cleaned\n", stdout.String())
 }
 
+func TestScriptRun_KillErrorsPropagateThroughBind(t *testing.T) {
+	t.Parallel()
+
+	for _, head := range []string{"guard result <-", "assert fail"} {
+		t.Run(head, func(t *testing.T) {
+			t.Parallel()
+
+			script := "guard p <- start sleep 30\ndefer kill $p\ndefer print cleaned\n" +
+				head + " kill --grace=-1s $p\nprint after\n"
+			stdout, stderr, err := runWholeProgramStdin(t, script)
+			require.Error(t, err)
+			assert.Equal(t, "cleaned\n", stdout)
+			assert.Contains(t, stderr, "--grace must not be negative")
+		})
+	}
+}
+
+func TestScriptRun_DeferredKillErrorReportsFailureAndContinuesCleanup(t *testing.T) {
+	t.Parallel()
+
+	script := "guard p <- start sleep 30\ndefer kill $p\ndefer print cleaned\n" +
+		"defer kill --grace=-1s $p\nprint body\n"
+	stdout, stderr, err := runWholeProgramStdin(t, script)
+	require.EqualError(t, err, "1 defer(s) failed")
+	assert.Equal(t, "body\ncleaned\n", stdout)
+	assert.Contains(t, stderr, "[defer] FAIL")
+	assert.Contains(t, stderr, "--grace must not be negative")
+}
+
 func TestScriptRun_CommandLookupPreservesPermissionFailure(t *testing.T) {
 	t.Parallel()
 

@@ -469,10 +469,7 @@ func killEnvelopeWith(ctx context.Context, args []runtime.Arg, signal func(int, 
 
 	if err := signalJob(job, sig, sigName, false, signal); err != nil {
 		if !errors.Is(err, syscall.ESRCH) {
-			return runtime.Envelope{
-				ExitCode: 1,
-				Stderr:   fmt.Sprintf("kill -%d -%d: %v", int(sig), job.PID, err),
-			}, nil
+			return runtime.Envelope{}, fmt.Errorf("kill: send %s to process group %d: %w", sigName, job.PID, err)
 		}
 		if !explicitSignal {
 			return waitForKilledJob(ctx, job)
@@ -514,10 +511,7 @@ func killEnvelopeWith(ctx context.Context, args []runtime.Arg, signal func(int, 
 		}
 	}
 	if err := signalJob(job, syscall.SIGKILL, "KILL", grace == 0, signal); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return runtime.Envelope{
-			ExitCode: 1,
-			Stderr:   fmt.Sprintf("kill -KILL -%d: %v", job.PID, err),
-		}, nil
+		return runtime.Envelope{}, fmt.Errorf("kill: send KILL to process group %d: %w", job.PID, err)
 	}
 	return waitForKilledJob(ctx, job)
 }

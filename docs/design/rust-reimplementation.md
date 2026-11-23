@@ -8848,3 +8848,21 @@ Both shells passed the shared file and local-image corpus, and all four
 shell and CLI pairings passed in file mode with the existing Go clsact
 skip. The first Go image run saw an empty attached-program list in
 `TestProgramList_MetadataSelectors`. The full Go image rerun passed.
+
+### Signal delivery failures in job cleanup
+
+Go propagates signal delivery errors from both the initial `kill` and
+SIGKILL escalation, preserving the syscall error and the last signal
+actually delivered. Bind dispatch passes the job-control error through to
+guards, status assertions, and defers. An error in one defer still allows
+the remaining defers to run.
+
+Go tests cover signal failure and escalation with an injected syscall
+error, plus guard, assertion, and deferred dispatch. A separate strace
+run injected EPERM into SIGCONT in both shells. All three script forms
+exited 1, reported the permission error, and still ran deferred SIGTERM.
+
+Go race tests and lint passed. The Rust gate passed all 92 kernel cases.
+Both shells passed the shared file and local-image corpus, and all four
+shell and CLI pairings passed in file mode with the existing Go clsact
+skip.

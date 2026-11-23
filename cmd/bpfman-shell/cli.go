@@ -357,8 +357,8 @@ func commandFallback(ctx context.Context, cli *cli.CLI, args []runtime.Arg, loc 
 
 // bindCommandFallback is the bind-position fallback the runner
 // loop calls when no registered builtin matches. It owns the
-// wait and net-exec fast paths (which need the bind's Rc to
-// reflect the captured inner outcome) and the "forgot the
+// job-control and net-exec paths (which need the bind's Rc and
+// error to reflect the actual outcome) and the "forgot the
 // bpfman prefix" diagnostic. Unknown first words fall through
 // to external execution.
 func bindCommandFallback(ctx context.Context, cli *cli.CLI, session *runtime.Session, env *runtime.Env, args []runtime.Arg, loc driver.SourceLoc, span source.Span) (bool, runtime.BindResult, error) {
@@ -367,14 +367,19 @@ func bindCommandFallback(ctx context.Context, cli *cli.CLI, session *runtime.Ses
 	}
 	first := driver.ArgText(args[0])
 
-	// 'wait $job' is special-cased so the bind's Rc reflects
-	// the JOB's outcome, not merely "wait succeeded".
-	if first == "wait" {
-		envEnv, err := builtins.WaitEnvelope(ctx, args[1:])
+	var jobCommand func(context.Context, []runtime.Arg) (runtime.Envelope, error)
+	switch first {
+	case "wait":
+		jobCommand = builtins.WaitEnvelope
+	case "kill":
+		jobCommand = builtins.KillEnvelope
+	}
+	if jobCommand != nil {
+		outcome, err := jobCommand(ctx, args[1:])
 		if err != nil {
-			return true, runtime.BindResult{}, err
+			return true, runtime.BindResult{}, syntax.FrameAt(span, err)
 		}
-		return true, runtime.BindResult{Rc: envEnv, Primary: runtime.ValueFromEnvelope(envEnv)}, nil
+		return true, runtime.BindResult{Rc: outcome, Primary: runtime.ValueFromEnvelope(outcome)}, nil
 	}
 
 	// 'net exec $pair CMD...' captures into a real envelope

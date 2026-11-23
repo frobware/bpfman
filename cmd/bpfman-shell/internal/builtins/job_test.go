@@ -658,10 +658,35 @@ func TestJobKill_FailedSignalDoesNotSetKilled(t *testing.T) {
 	out, err := killEnvelopeWith(t.Context(), args, func(int, syscall.Signal) error {
 		return syscall.EPERM
 	})
-	require.NoError(t, err)
-	assert.Equal(t, 1, out.ExitCode)
-	assert.Contains(t, out.Stderr, syscall.EPERM.Error())
+	require.ErrorIs(t, err, syscall.EPERM)
+	assert.ErrorContains(t, err, "send TERM to process group 123")
+	assert.Equal(t, runtime.Envelope{}, out)
 	assert.False(t, job.Killed)
 	assert.Empty(t, job.Signal)
+	assert.False(t, job.IsManaged())
+}
+
+func TestJobKill_FailedEscalationPreservesLastDeliveredSignal(t *testing.T) {
+	t.Parallel()
+
+	job := &runtime.Job{PID: 123, Done: make(chan struct{})}
+	args := []runtime.Arg{
+		runtime.WordArg{Text: "--grace=0"},
+		runtime.StructuredValueArg{Value: runtime.ValueFromJob(job)},
+	}
+	var sent []syscall.Signal
+	out, err := killEnvelopeWith(t.Context(), args, func(_ int, sig syscall.Signal) error {
+		sent = append(sent, sig)
+		if sig == syscall.SIGKILL {
+			return syscall.EPERM
+		}
+		return nil
+	})
+	require.ErrorIs(t, err, syscall.EPERM)
+	assert.ErrorContains(t, err, "send KILL to process group 123")
+	assert.Equal(t, runtime.Envelope{}, out)
+	assert.Equal(t, []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL}, sent)
+	assert.True(t, job.Killed)
+	assert.Equal(t, "TERM", job.Signal)
 	assert.False(t, job.IsManaged())
 }
