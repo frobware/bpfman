@@ -75,15 +75,9 @@ func IsTopLevelNoun(name string) bool {
 }
 
 // Handle runs a "bpfman <subcommand> ..." invocation and returns the
-// subcommand's assignable value. A dispatch failure is wrapped as a
-// *driver.RuntimeError carrying the call site's span so the renderer
-// cites the source line.
+// subcommand's assignable value.
 func Handle(c driver.Ctx) (runtime.Value, error) {
-	val, err := dispatch(c.Ctx, c.Args)
-	if err != nil {
-		return runtime.Value{}, &driver.RuntimeError{Msg: err.Error(), Span: c.Span}
-	}
-	return val, nil
+	return dispatch(c.Ctx, c.Args)
 }
 
 func dispatch(ctx context.Context, args []runtime.Arg) (runtime.Value, error) {

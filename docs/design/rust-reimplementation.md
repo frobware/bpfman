@@ -8866,3 +8866,56 @@ Go race tests and lint passed. The Rust gate passed all 92 kernel cases.
 Both shells passed the shared file and local-image corpus, and all four
 shell and CLI pairings passed in file mode with the existing Go clsact
 skip.
+
+### Builtin invocation errors in command binds
+
+Go bind dispatch propagates builtin errors unless the builtin explicitly
+reports a completed operation with a failed outcome. This keeps malformed
+arguments, launch failures, and the missing `bpfman` prefix from satisfying
+`assert fail` or being swallowed by a capturing bind. A completed `bpfman`
+process preserves its exit status and captured output. A kernel link lookup
+that reports the link is absent remains an ordinary failed outcome for
+the corpus's post-detach assertions.
+
+Stdin regressions exercise malformed jq and net invocations, a missing
+`start` executable, and a missing command prefix. A fake `bpfman` executable
+distinguishes a launch error from exit 7 and verifies the captured streams.
+
+The regression tests failed against the previous Go implementation.
+Go race tests and lint passed. Both shells passed the shared file and
+local-image corpus. Both cross-pairings passed in file mode, with the
+existing clsact skip when using the Go CLI.
+
+### Rust kernel lookup outcomes
+
+Rust's `linkinfo` and `proginfo` validate their arguments before observing
+the kernel. A kernel error classified as missing produces a failed command
+outcome. Permission errors, malformed input, and result-decoding errors
+propagate to the script. This preserves the corpus's post-detach assertion
+while preventing a malformed lookup from passing it.
+
+A driver regression exercises both lookup forms through `assert fail`.
+A unit test injects missing and denied observations without kernel access.
+
+The previous Rust binary passed both malformed assertions. The full
+`make rust-check` gate passed all 92 kernel cases. Both shells passed
+the shared file and local-image corpora, and both cross-pairings passed
+in file mode with the existing Go CLI clsact skip.
+
+### Script corpus timing
+
+On the development host, a standalone shared file corpus took 23.76 s
+with the Go shell and CLI and 22.62 s with the Rust shell and CLI.
+The full Rust gate spent 260 s in its kernel suite, including 103 s
+across 12 sequential script batches and 147 s in the SQLite contracts.
+The gRPC launcher stress case accounted for 129.56 s of the SQLite stage.
+
+With Rust, file bytecode, and 32 script slots, the four shared-store
+scripts took 12.19 s together versus 11.77 s with isolated stores
+(medians of three runs). The XDP dispatcher fill/drain/refill script
+took 10–11 s in both configurations. The current mixed batch passed
+91 isolated and four shared-store scripts in 30.91 s. A filtered run
+passed all 33 Rust-only isolated scripts and the same four shared-store
+scripts in 24.96 s. The 58 isolated executions omitted from that trial
+are covered by both shared bytecode passes. The mixed and filtered
+times are single-run measurements. Test scheduling was unchanged.

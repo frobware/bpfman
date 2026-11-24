@@ -7,6 +7,7 @@ package driver
 
 import (
 	"context"
+	"strings"
 
 	"github.com/bpfman/bpfman/cmd/bpfman-shell/shell/runtime"
 	"github.com/bpfman/bpfman/cmd/bpfman-shell/shell/source"
@@ -115,3 +116,21 @@ func LookupBuiltin(name string) (Builtin, bool) {
 // name. Callers must treat the map as immutable; mutate via
 // RegisterBuiltin at init() time only.
 func Builtins() map[string]Builtin { return builtinRegistry }
+
+// CommandFailure is a completed builtin operation with a nonzero outcome.
+// Statement dispatch reports it as an error; bind dispatch exposes the outcome.
+type CommandFailure struct {
+	outcome runtime.Envelope
+}
+
+func FailedCommand(exitCode int, stdout, stderr string) *CommandFailure {
+	return &CommandFailure{outcome: runtime.Envelope{
+		ExitCode: exitCode,
+		Stdout:   stdout,
+		Stderr:   stderr,
+	}}
+}
+
+func (e *CommandFailure) Error() string { return strings.TrimSpace(e.outcome.Stderr) }
+
+func (e *CommandFailure) Outcome() runtime.Envelope { return e.outcome }

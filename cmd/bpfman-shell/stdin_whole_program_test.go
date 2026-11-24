@@ -211,3 +211,50 @@ func TestScriptRun_CommandLookupPreservesPermissionFailure(t *testing.T) {
 		assert.Contains(t, stderr, tc.want)
 	}
 }
+
+func TestScriptRun_CommandAssertionsPropagateInvocationErrors(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		command string
+		message string
+	}{
+		{"program list", "domain commands require"},
+		{"jq \"broken[\" \"not-json\"", "parse"},
+		{"start " + filepath.Join(t.TempDir(), "missing"), "no such file or directory"},
+		{"net release \"wrong\"", "expected a $pair argument"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			t.Parallel()
+
+			stdout, stderr, err := runWholeProgramStdin(t, "assert fail "+tc.command+"\nprint after\n")
+			require.Error(t, err)
+			assert.Contains(t, stderr, tc.message)
+			assert.Empty(t, stdout)
+		})
+	}
+}
+
+func TestScriptRun_BpfmanBindSeparatesExitFromLaunchError(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "bpfman")
+	t.Setenv("BPFMAN_BIN", bin)
+	script := "assert fail bpfman program list\nprint after\n"
+	for _, statement := range []string{
+		"assert fail bpfman program list",
+		"let _ <- bpfman program list",
+		"guard _ <- bpfman program list",
+	} {
+		stdout, stderr, err := runWholeProgramStdin(t, statement+"\nprint after\n")
+		require.Error(t, err)
+		assert.Contains(t, stderr, "launch bpfman")
+		assert.Empty(t, stdout)
+	}
+
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nprintf partial\nprintf rejected >&2\nexit 7\n"), 0o700))
+	stdout, _, err := runWholeProgramStdin(t, script)
+	require.NoError(t, err)
+	assert.Equal(t, "after\n", stdout)
+
+	_, _, err = runWholeProgramStdin(t, "let result <- bpfman program list\nassert $result.exit_code == 7\nassert $result.stdout == \"partial\"\nassert $result.stderr == \"rejected\"\n")
+	require.NoError(t, err)
+}

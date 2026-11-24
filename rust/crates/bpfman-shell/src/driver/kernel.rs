@@ -1,17 +1,10 @@
 use std::{num::NonZeroU32, path::Path};
 
+use bpfman_kernel::{Error, ErrorKind};
 use bpfman_kernel_aya::ProgramIdentitySource;
 use bpfman_shell_runtime::{Argument, CommandResponse, Value};
 
-pub(super) fn linkinfo(arguments: &[Argument]) -> CommandResponse {
-    super::builtin_response(observe_link(arguments))
-}
-
-pub(super) fn proginfo(arguments: &[Argument]) -> CommandResponse {
-    super::builtin_response(observe_program(arguments))
-}
-
-fn observe_program(arguments: &[Argument]) -> Result<Value, String> {
+pub(super) fn proginfo(arguments: &[Argument]) -> Result<CommandResponse, String> {
     let [mode, argument] = arguments else {
         return Err("proginfo: usage: proginfo id N | proginfo pinned PATH".to_owned());
     };
@@ -25,14 +18,34 @@ fn observe_program(arguments: &[Argument]) -> Result<Value, String> {
         "pinned" => ProgramIdentitySource::Pin(Path::new(&argument)),
         other => return Err(format!("proginfo: unknown subcommand {other:?}")),
     };
-    let identity = bpfman_kernel_aya::program_identity(source)
-        .map_err(|error| format!("proginfo: {error}"))?;
-    super::bpfman::project(serde_json::json!({
-        "id": identity.id.get(),
-        "type": program_type_name(identity.type_code),
-        "name": identity.name,
-        "tag": identity.tag,
-    }))
+    observation_response(
+        "proginfo",
+        bpfman_kernel_aya::program_identity(source),
+        |identity| {
+            super::bpfman::project(serde_json::json!({
+                "id": identity.id.get(),
+                "type": program_type_name(identity.type_code),
+                "name": identity.name,
+                "tag": identity.tag,
+            }))
+        },
+    )
+}
+
+fn observation_response<T>(
+    command: &str,
+    observation: Result<T, Error>,
+    project: impl FnOnce(T) -> Result<Value, String>,
+) -> Result<CommandResponse, String> {
+    match observation {
+        Ok(identity) => project(identity).map(CommandResponse::success),
+        Err(error) if error.kind() == ErrorKind::Missing => Ok(CommandResponse {
+            exit_code: 1,
+            stderr: format!("{command}: {error}"),
+            ..CommandResponse::success(Value::Absent)
+        }),
+        Err(error) => Err(format!("{command}: {error}")),
+    }
 }
 
 fn program_type_name(kind: u32) -> String {
@@ -76,7 +89,7 @@ fn program_type_name(kind: u32) -> String {
         .map_or_else(|| format!("ProgramType({kind})"), |name| (*name).to_owned())
 }
 
-fn observe_link(arguments: &[Argument]) -> Result<Value, String> {
+pub(super) fn linkinfo(arguments: &[Argument]) -> Result<CommandResponse, String> {
     let [mode, id] = arguments else {
         return Err("linkinfo: usage: linkinfo id N".to_owned());
     };
@@ -87,8 +100,14 @@ fn observe_link(arguments: &[Argument]) -> Result<Value, String> {
     let id = raw
         .parse::<NonZeroU32>()
         .map_err(|error| format!("linkinfo: id {raw:?}: {error}"))?;
-    let identity =
-        bpfman_kernel_aya::link_identity(id).map_err(|error| format!("linkinfo: {error}"))?;
+    observation_response(
+        "linkinfo",
+        bpfman_kernel_aya::link_identity(id),
+        project_link,
+    )
+}
+
+fn project_link(identity: bpfman_kernel_aya::KernelLinkIdentity) -> Result<Value, String> {
     let kind = match identity.type_code {
         0 => "unspec",
         1 => "raw_tracepoint",
@@ -118,4 +137,32 @@ fn link_value(
         "prog_id": identity.program_id,
         "type": kind,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+
+    #[test]
+    fn only_absence_is_a_failed_lookup_outcome() -> Result<(), String> {
+        let observe_error = |kind, source: io::Error| {
+            observation_response(
+                "linkinfo",
+                Err(Error::new(kind, "observe link", source)),
+                Ok,
+            )
+        };
+
+        let absent = observe_error(ErrorKind::Missing, io::ErrorKind::NotFound.into())?;
+        assert_eq!(absent.exit_code, 1);
+        assert_eq!(absent.stderr, "linkinfo: observe link");
+
+        let denied = observe_error(
+            ErrorKind::Unavailable,
+            io::ErrorKind::PermissionDenied.into(),
+        );
+        assert_eq!(denied.err().as_deref(), Some("linkinfo: observe link"));
+        Ok(())
+    }
 }

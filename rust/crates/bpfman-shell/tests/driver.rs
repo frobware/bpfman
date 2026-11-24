@@ -650,3 +650,16 @@ fn command_launch_distinguishes_missing_executable_and_missing_interpreter() -> 
     assert_eq!(output.stdout, b"7\n");
     Ok(())
 }
+
+#[test]
+fn invalid_kernel_lookup_cannot_satisfy_a_failure_assertion() -> io::Result<()> {
+    for lookup in ["linkinfo id invalid", "proginfo id invalid"] {
+        let output = run(&["-"], &format!("assert fail {lookup}\nprint after\n"))?;
+
+        assert_eq!(output.status.code(), Some(1), "{lookup}: {output:?}");
+        assert!(output.stdout.is_empty(), "{lookup}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("id \"invalid\""), "{lookup}: {stderr}");
+    }
+    Ok(())
+}

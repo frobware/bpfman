@@ -394,9 +394,7 @@ func bindCommandFallback(ctx context.Context, cli *cli.CLI, session *runtime.Ses
 	}
 
 	if bpfmanbuiltin.IsTopLevelNoun(first) {
-		rc := runtime.FailEnvelope()
-		rc.Stderr = fmt.Sprintf("domain commands require a \"bpfman\" prefix: try %q", "bpfman "+strings.Join(driver.ArgTexts(args), " "))
-		return true, runtime.BindResult{Rc: rc, Primary: runtime.ValueFromEnvelope(rc)}, nil
+		return true, runtime.BindResult{}, syntax.SpanErrorf(span, "domain commands require a \"bpfman\" prefix: try %q", "bpfman "+strings.Join(driver.ArgTexts(args), " "))
 	}
 	return false, runtime.BindResult{}, nil
 }

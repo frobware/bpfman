@@ -10,7 +10,9 @@ package builtins
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"strconv"
 
 	"github.com/cilium/ebpf/link"
@@ -69,7 +71,11 @@ func handleLinkInfo(c driver.Ctx) (runtime.Value, error) {
 
 	l, err := link.NewFromID(link.ID(id))
 	if err != nil {
-		return runtime.Value{}, fmt.Errorf("linkinfo: open link id %d: %w", id, err)
+		failure := fmt.Errorf("linkinfo: open link id %d: %w", id, err)
+		if errors.Is(err, fs.ErrNotExist) {
+			return runtime.Value{}, driver.FailedCommand(1, "", failure.Error())
+		}
+		return runtime.Value{}, failure
 	}
 	defer l.Close() //nolint:errcheck // Closing a read-side or rejected handle has no further recovery action.
 

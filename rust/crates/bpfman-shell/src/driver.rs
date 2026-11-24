@@ -188,10 +188,10 @@ fn dispatch(
         return fixtures.probes.invoke(&request.arguments, interrupt);
     }
     if head == "linkinfo" {
-        return Ok(kernel::linkinfo(&request.arguments));
+        return kernel::linkinfo(&request.arguments);
     }
     if head == "proginfo" {
-        return Ok(kernel::proginfo(&request.arguments));
+        return kernel::proginfo(&request.arguments);
     }
     if head == "registry" {
         return Ok(builtin_response(registry.invoke(&request.arguments)));

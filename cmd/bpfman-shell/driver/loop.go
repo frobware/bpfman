@@ -569,13 +569,11 @@ func makeExecBind(ctxFor func() context.Context, cli *cli.CLI, session *runtime.
 			stdout := captured.Stdout()
 			stderr := captured.Stderr()
 			if err != nil {
-				rc := runtime.FailEnvelope()
-				rc.Stdout = stdout
-				if stderr != "" {
-					rc.Stderr = stderr
-				} else {
-					rc.Stderr = err.Error()
+				var failure *CommandFailure
+				if !errors.As(err, &failure) {
+					return runtime.BindResult{}, err
 				}
+				rc := failure.Outcome()
 				return runtime.BindResult{Rc: rc, Primary: runtime.ValueFromEnvelope(rc)}, nil
 			}
 			rc := runtime.OkEnvelope()

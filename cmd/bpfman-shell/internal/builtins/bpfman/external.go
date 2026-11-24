@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strconv"
 	"strings"
 
@@ -58,11 +59,15 @@ func dispatchCommandExternal(ctx context.Context, args []runtime.Arg) (runtime.V
 		if cancelErr := cancellationErr(); cancelErr != nil {
 			return runtime.Value{}, cancelErr
 		}
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			return runtime.Value{}, fmt.Errorf("launch bpfman: %w", err)
 		}
-		return runtime.Value{}, errors.New(msg)
+		message := stderr.String()
+		if strings.TrimSpace(message) == "" {
+			message = err.Error()
+		}
+		return runtime.Value{}, driver.FailedCommand(exitErr.ExitCode(), stdout.String(), message)
 	}
 
 	if cancelErr := cancellationErr(); cancelErr != nil {

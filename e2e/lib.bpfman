@@ -135,10 +135,9 @@ def assert_link_absent(listed linkID) {
 # deferred-release window: script bpfman commands run as short-lived
 # subprocesses, and process exit releases any leaked FD milliseconds
 # before this probe runs, so post-detach firing is guarded by the
-# quiescence polls, not by this assert. The preconditions keep the
-# check honest: `assert fail` passes on any linkinfo error, so
-# without them a link that never recorded a kernel ID would turn the
-# probe into a green no-op.
+# quiescence polls, not by this assert. The preconditions verify
+# that the link recorded a valid kernel ID before probing for its
+# absence.
 def assert_kernel_link_gone(link) {
     assert not null $link.record.kernel_link_id
     assert $link.record.kernel_link_id > 0
