@@ -8928,3 +8928,17 @@ shared-store scripts. The program-inventory comparison still runs
 against both CLIs, and the gRPC stress case retains its full workload.
 In the next full gate the mixed batch took 28.41 s versus 34.64 s
 before the change. The entire script stage took 98.41 s versus 103.02 s.
+
+### List bounds in presence predicates
+
+Rust now propagates an out-of-range list index as a runtime error.
+Previously, indexing past the end of a list produced an absent value, so
+a presence predicate could select a branch and the script could exit
+successfully. Go already reports the bounds error. A runtime regression
+exercises literal and variable indices with all four presence predicates.
+
+Both shells rejected all eight cases before evaluating either branch.
+`make rust-check` passed all 92 kernel cases, including the file and
+local-image corpora. The Go local-image corpus passed. The first Go
+file run observed a TCX kernel link still visible immediately after
+detach. The full Go file rerun passed with the usual clsact skip.

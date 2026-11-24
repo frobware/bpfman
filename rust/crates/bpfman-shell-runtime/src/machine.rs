@@ -1265,7 +1265,11 @@ impl<'a> Machine<'a> {
                 let Value::List(items) = value else {
                     return Err("cannot index a non-list".to_owned());
                 };
-                value = items.into_iter().nth(index).unwrap_or(Value::Absent);
+                let length = items.len();
+                value = items
+                    .into_iter()
+                    .nth(index)
+                    .ok_or_else(|| format!("index {index} out of range (length {length})"))?;
                 path = rest;
             } else {
                 let boundary = path.find(['.', '[']).unwrap_or(path.len());
@@ -1648,6 +1652,27 @@ mod tests {
             continuation.resume(result(0, Value::Absent)),
             Step::Finished { exit_code: 0 }
         ));
+    }
+
+    #[test]
+    fn presence_predicates_propagate_index_errors() {
+        for predicate in ["present", "missing", "null", "empty"] {
+            for index in ["1", "$index"] {
+                let program = program(&format!(
+                    "let xs = [one]\nlet index = 1\nif {predicate} $xs[{index}] {{ print yes }} else {{ print no }}"
+                ));
+                let Step::Failed(error) =
+                    acknowledge_diagnostics(execute(&program, HashMap::new()))
+                else {
+                    unreachable!("expected {predicate} to fail for index {index}");
+                };
+                assert!(
+                    error.message.contains("index 1 out of range (length 1)"),
+                    "{}",
+                    error.message
+                );
+            }
+        }
     }
 
     #[test]
