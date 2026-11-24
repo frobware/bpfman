@@ -386,6 +386,9 @@ pub(super) fn go_dsl_source(script: &str, source: &str) {
     run_dsl_source(Some(&[script]), &binary, false, source);
 }
 
+const RUST_CORPUS_SELECTOR: &str = "rust=ok,!external";
+const SHARED_BYTECODE_SELECTOR: &str = "!external,!rust-only";
+
 pub(super) fn corpus() {
     // Both cohorts share one runner/pool. Four scripts additionally mutate one
     // owned writer/store while ordinary acceptance keeps per-case isolation.
@@ -395,7 +398,7 @@ pub(super) fn corpus() {
 pub(super) fn shared_bytecode_corpus(source: &str) {
     // Select the complete shared corpus without changing its admission labels.
     // Rust-only capabilities retain their existing separate acceptance lane.
-    run_dsl_selection(None, &rust(), true, source, "!external,!rust-only");
+    run_dsl_selection(None, &rust(), true, source, SHARED_BYTECODE_SELECTOR);
 }
 
 pub(super) fn program_inventory_scripts() {
@@ -460,7 +463,7 @@ fn run_dsl_source(
     let selector = if scripts.is_some() {
         "!external"
     } else {
-        "rust=ok,!external"
+        RUST_CORPUS_SELECTOR
     };
 
     run_dsl_selection(scripts, binary, isolated, source, selector);
@@ -481,42 +484,42 @@ fn run_dsl_selection(
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repository().join("bin"));
     let shell = shell();
-    let expected = if let Some(scripts) = scripts {
+    let mut expected = if let Some(scripts) = scripts {
         scripts
             .iter()
             .map(|script| format!("{script}.bpfman"))
             .collect::<Vec<_>>()
     } else {
-        let listing = Command::new(&shell)
-            .args(["--list-scripts", "--selector", selector, "e2e/scripts"])
-            .current_dir(repository())
-            .output()
-            .expect("script manifest");
-        assert!(
-            listing.status.success(),
-            "{}",
-            String::from_utf8_lossy(&listing.stderr)
-        );
-        String::from_utf8(listing.stdout)
-            .expect("script paths")
-            .lines()
-            .map(|path| {
-                std::path::Path::new(path)
-                    .file_name()
-                    .expect("script name")
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect()
+        script_manifest(&shell, selector)
     };
     assert!(
         !expected.is_empty(),
         "script acceptance must not select an empty corpus"
     );
-    let filter = scripts.map_or_else(
-        || "TestBPFManScripts".to_owned(),
-        |names| format!("TestBPFManScripts/scripts/({})[.]bpfman$", names.join("|")),
-    );
+    let mixed = isolated && scripts.is_none() && selector == RUST_CORPUS_SELECTOR;
+    let shared = [
+        "TestProgram_FileLifecycle.bpfman",
+        "TestXDP_DispatcherFillDrainRefill.bpfman",
+        "TestXDP_Lifecycle_Drv.bpfman",
+        "TestTC_IngressLifecycle.bpfman",
+    ];
+    let filter = if mixed {
+        // The full file and image passes already run these scripts in
+        // isolated stores. Retain the separate shared-store exercise.
+        let covered = script_manifest(&shell, SHARED_BYTECODE_SELECTOR)
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>();
+        expected.retain(|script| !covered.contains(script));
+        format!(
+            "{}|{}",
+            script_filter("shared/", &shared),
+            script_filter("isolated/", &expected),
+        )
+    } else if scripts.is_some() {
+        script_filter("", &expected)
+    } else {
+        "TestBPFManScripts".to_owned()
+    };
     let started = timings_enabled().then(std::time::Instant::now);
     // Isolated cases spend time waiting for packet observation and subprocesses.
     // The Go runner owns their pool and scheduling; keep the shared-store cohort
@@ -529,13 +532,6 @@ fn run_dsl_selection(
                 .expect("PARALLEL must be nonnegative")
         },
     );
-    let shared = [
-        "TestProgram_FileLifecycle.bpfman",
-        "TestXDP_DispatcherFillDrainRefill.bpfman",
-        "TestXDP_Lifecycle_Drv.bpfman",
-        "TestTC_IngressLifecycle.bpfman",
-    ];
-    let mixed = isolated && scripts.is_none() && selector == "rust=ok,!external";
     let mut command = Command::new("timeout");
     if source == "image" {
         command.env(
@@ -652,6 +648,45 @@ fn run_dsl_selection(
         serde_json::json!([])
     );
     c.no_artifacts();
+}
+
+fn script_manifest(shell: &std::path::Path, selector: &str) -> Vec<String> {
+    let listing = Command::new(shell)
+        .args(["--list-scripts", "--selector", selector, "e2e/scripts"])
+        .current_dir(repository())
+        .output()
+        .expect("script manifest");
+    assert!(
+        listing.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listing.stderr)
+    );
+    String::from_utf8(listing.stdout)
+        .expect("script paths")
+        .lines()
+        .map(|path| {
+            std::path::Path::new(path)
+                .file_name()
+                .expect("script name")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+fn script_filter(scope: &str, scripts: &[impl AsRef<str>]) -> String {
+    let names = scripts
+        .iter()
+        .map(|script| {
+            script
+                .as_ref()
+                .strip_suffix(".bpfman")
+                .expect("script suffix")
+        })
+        .collect::<Vec<_>>()
+        .join("|");
+    // Make expands dollars in TEST, so double the end anchor.
+    format!("TestBPFManScripts/{scope}scripts/({names})[.]bpfman$$")
 }
 
 // Existing acceptance files remain immutable and separately selected until the

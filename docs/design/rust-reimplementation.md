@@ -8919,3 +8919,12 @@ passed all 33 Rust-only isolated scripts and the same four shared-store
 scripts in 24.96 s. The 58 isolated executions omitted from that trial
 are covered by both shared bytecode passes. The mixed and filtered
 times are single-run measurements. Test scheduling was unchanged.
+
+The mixed batch now subtracts the shared bytecode manifest from its
+isolated Rust selection. The two complete bytecode passes still assert
+a pass for every script in that manifest. The mixed batch separately
+asserts a pass for every remaining isolated script and the same four
+shared-store scripts. The program-inventory comparison still runs
+against both CLIs, and the gRPC stress case retains its full workload.
+In the next full gate the mixed batch took 28.41 s versus 34.64 s
+before the change. The entire script stage took 98.41 s versus 103.02 s.
