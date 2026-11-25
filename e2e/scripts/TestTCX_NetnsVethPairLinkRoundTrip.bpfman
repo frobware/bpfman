@@ -69,7 +69,6 @@ assert $delta >= 5
 
 # Detach, then verify the link is gone from both Get and List.
 bpfman link detach $link
-assert_kernel_link_gone $link
 assert fail bpfman link get $linkID
 
 guard listedAfter <- bpfman link list -o json
@@ -88,3 +87,5 @@ guard dumpAfterDetach <- bpftool map dump id $mapID -j
 let afterDetach = $dumpAfterDetach.stdout |> jq $sumFilter
 print "tcx after-detach=${afterDetach} want=${detached}"
 assert $afterDetach == $detached
+
+await_tcx_link_reclaimed $link

@@ -194,10 +194,12 @@ fn dispatch(
         return kernel::proginfo(&request.arguments);
     }
     if head == "registry" {
-        return Ok(builtin_response(registry.invoke(&request.arguments)));
+        return registry
+            .invoke(&request.arguments)
+            .map(CommandResponse::success);
     }
     if head == "process" {
-        return Ok(builtin_response(procfs::invoke(&request.arguments)));
+        return procfs::invoke(&request.arguments).map(CommandResponse::success);
     }
     if head == "wait" {
         return jobs.wait(&request.arguments, interrupt);
@@ -335,17 +337,6 @@ fn argument(argument: &Argument) -> Result<String, String> {
     match argument {
         Argument::Word(text) | Argument::Quoted(text) => Ok(text.clone()),
         Argument::Value(value) | Argument::Adapter { value, .. } => scalar(value),
-    }
-}
-
-fn builtin_response(result: Result<Value, String>) -> CommandResponse {
-    match result {
-        Ok(value) => CommandResponse::success(value),
-        Err(stderr) => CommandResponse {
-            exit_code: 1,
-            stderr,
-            ..CommandResponse::success(Value::Absent)
-        },
     }
 }
 

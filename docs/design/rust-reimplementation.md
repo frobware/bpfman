@@ -8939,6 +8939,33 @@ exercises literal and variable indices with all four presence predicates.
 
 Both shells rejected all eight cases before evaluating either branch.
 `make rust-check` passed all 92 kernel cases, including the file and
-local-image corpora. The Go local-image corpus passed. The first Go
-file run observed a TCX kernel link still visible immediately after
-detach. The full Go file rerun passed with the usual clsact skip.
+local-image corpora. The Go file and local-image corpora passed, with
+the usual clsact skip.
+
+### Command outcome contract
+
+Rust `process` and `registry` propagate invocation errors, matching Go.
+The shared stdin contract checks that negative status assertions accept
+completed nonzero exits, capturing binds preserve exit status, and
+missing executables and malformed builtins halt execution. Go shell
+race tests and lint passed.
+
+### TCX link reclamation
+
+Go's `program list` uses `inspect.Snapshot`, which opens kernel links
+system-wide. During corpus stress, concurrent listings held the final
+reference to three TCX links for 31 microseconds to about 1 millisecond
+after detach closed its descriptor. A retained reference keeps the ID
+openable after the hook is disconnected.
+
+Both TCX round-trips check managed link removal, traffic quiescence,
+and kernel ID reclamation. The reclamation poll probes immediately
+and retries every 10 ms for up to 2 s. ENOENT completes the check.
+Other lookup errors halt execution. A retained reference times out.
+
+On both shells, syscall traces showed retries followed by ENOENT
+after an extra pin was removed, a timeout while the pin stayed held,
+and immediate failure after one EPERM. Traffic counters stayed
+unchanged after detach. All 256 targeted round-trips, three concurrent
+Go file corpus repeats, both shells' file and local-image corpora,
+and all 92 kernel cases in `make rust-check` passed.

@@ -652,6 +652,24 @@ fn command_launch_distinguishes_missing_executable_and_missing_interpreter() -> 
 }
 
 #[test]
+fn builtin_invocation_errors_cannot_be_captured_as_outcomes() -> io::Result<()> {
+    for head in ["assert fail", "require fail", "let result <-"] {
+        for (call, diagnostic) in [
+            ("process children invalid", "invalid PID"),
+            ("registry bogus", "unknown subcommand"),
+        ] {
+            let script = format!("{head} {call}\nprint continued\n");
+            let output = run(&["-"], &script)?;
+            assert_eq!(output.status.code(), Some(1), "{script}: {output:?}");
+            assert!(output.stdout.is_empty(), "{script}: {output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(diagnostic), "{script}: {stderr}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn invalid_kernel_lookup_cannot_satisfy_a_failure_assertion() -> io::Result<()> {
     for lookup in ["linkinfo id invalid", "proginfo id invalid"] {
         let output = run(&["-"], &format!("assert fail {lookup}\nprint after\n"))?;
