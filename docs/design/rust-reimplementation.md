@@ -8969,3 +8969,29 @@ and immediate failure after one EPERM. Traffic counters stayed
 unchanged after detach. All 256 targeted round-trips, three concurrent
 Go file corpus repeats, both shells' file and local-image corpora,
 and all 92 kernel cases in `make rust-check` passed.
+
+### Embedded jq halt
+
+Rust maps jaq's halt exception to a shell query error. jaq's
+`unwrap_valr` calls `std::process::exit` on halt, which let a filter
+return status zero and bypass shell defers. Go already reports a query
+error and runs defers.
+
+The shared stdin contract checks bare halt, halt after a result, halt
+inside try, an ordinary filter error after a result, malformed input,
+and an empty result stream. Query failures run registered defers and
+stop the script body. An empty result stream allows the script to
+continue.
+
+The shared regressions, Go shell race tests, and Go lint passed.
+`make rust-check` passed all 92 kernel cases. Both shells passed the
+file and local-image script corpora, with the existing Go clsact skip.
+
+### Empty jq result in a pure call
+
+Both shells bind `(jq empty null)` as missing and `(jq . null)` as
+present null. Go preserves the empty result in a pure call and carries
+absent bindings to predicates as missing arguments. The shared stdin
+contract also checks that `'null' |> jq empty` exposes a successful
+command envelope. A missing result reaches jq as JSON null when passed
+through either a variable or a nested pure call.

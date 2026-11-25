@@ -457,7 +457,10 @@ func (v Value) LookupPresence(varName, path string) (Presence, error) {
 		return Presence{}, err
 	}
 
-	if current.IsNil() || current.IsNull() {
+	if current.IsNil() {
+		return Presence{state: presenceMissing}, nil
+	}
+	if current.IsNull() {
 		return Presence{value: current, state: presenceNull}, nil
 	}
 	return Presence{value: current, state: presenceValue}, nil

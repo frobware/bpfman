@@ -207,6 +207,10 @@ type BindResult struct {
 	// for providers with no separate payload it is
 	// ValueFromEnvelope(Rc).
 	Primary Value
+
+	// EmptyResult reports a successful value builtin with no payload.
+	// Pure calls expose absence, while command binds retain their envelope.
+	EmptyResult bool
 }
 
 // numFromInt wraps a Go int as a json.Number so the path-walker and

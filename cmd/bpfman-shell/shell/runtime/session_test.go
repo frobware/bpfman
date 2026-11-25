@@ -556,16 +556,16 @@ func TestSessionFrames_PopRootPanics(t *testing.T) {
 	assert.PanicsWithValue(t, "shell.Session.PopFrame: cannot pop root frame", func() { s.PopFrame() })
 }
 
-func TestSessionExpandNilVariable(t *testing.T) {
+func TestSessionExpandNullVariable(t *testing.T) {
 	t.Parallel()
 
-	// Expanding a nil variable produces a NilArg at the argument
+	// Expanding a null variable produces a NilArg at the argument
 	// boundary. Downstream commands decide whether null is meaningful
 	// for their semantics (jq treats it as JSON null; print
 	// renders the JSON token "null"; predicates that care -- nil,
 	// present, not-empty -- inspect NilArg explicitly).
 	s := NewSession()
-	s.Set("n", Value{}) // nil value
+	s.Set("n", NullValue())
 
 	got, err := evalArgsForTest(s, []syntax.Token{
 		{Kind: syntax.TokenVarRef, Text: "$n", VarName: "n"},
@@ -573,5 +573,5 @@ func TestSessionExpandNilVariable(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	_, isNil := got[0].(NilArg)
-	assert.True(t, isNil, "nil variable expansion produces NilArg")
+	assert.True(t, isNil, "null variable expansion produces NilArg")
 }

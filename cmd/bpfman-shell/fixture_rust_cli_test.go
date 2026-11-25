@@ -21,24 +21,32 @@ func TestRustShellFixtureContracts(t *testing.T) {
 	if binary == "" {
 		t.Skip("set BPFMAN_RUST_SHELL_TEST_BIN to run the Rust shell fixture contracts")
 	}
-	t.Run("command-outcomes", func(t *testing.T) {
-		t.Parallel()
-		checkCommandOutcomeContract(t, func(t *testing.T, script string) (string, string, error) {
-			ctx, cancel := context.WithTimeout(t.Context(), fixtureWorkflowTimeout)
-			defer cancel()
-			var stdout, stderr bytes.Buffer
-			cmd := exec.CommandContext(ctx, binary, "-")
-			cmd.Stdin = strings.NewReader(script)
-			cmd.Stdout, cmd.Stderr = &stdout, &stderr
-			err := cmd.Run()
-			if err != nil {
-				var exited *exec.ExitError
-				require.ErrorAs(t, err, &exited, stderr.String())
-				require.Equal(t, 1, exited.ExitCode(), stderr.String())
-			}
-			return stdout.String(), stderr.String(), err
+	for _, contract := range []struct {
+		name  string
+		check func(*testing.T, func(*testing.T, string) (string, string, error))
+	}{
+		{"command-outcomes", checkCommandOutcomeContract},
+		{"query-outcomes", checkQueryOutcomeContract},
+	} {
+		t.Run(contract.name, func(t *testing.T) {
+			t.Parallel()
+			contract.check(t, func(t *testing.T, script string) (string, string, error) {
+				ctx, cancel := context.WithTimeout(t.Context(), fixtureWorkflowTimeout)
+				defer cancel()
+				var stdout, stderr bytes.Buffer
+				cmd := exec.CommandContext(ctx, binary, "-")
+				cmd.Stdin = strings.NewReader(script)
+				cmd.Stdout, cmd.Stderr = &stdout, &stderr
+				err := cmd.Run()
+				if err != nil {
+					var exited *exec.ExitError
+					require.ErrorAs(t, err, &exited, stderr.String())
+					require.Equal(t, 1, exited.ExitCode(), stderr.String())
+				}
+				return stdout.String(), stderr.String(), err
+			})
 		})
-	})
+	}
 	root := workflowFixtureDir("")
 	count := 0
 	require.NoError(t, filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {

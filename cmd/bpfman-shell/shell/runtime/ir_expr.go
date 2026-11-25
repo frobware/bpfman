@@ -236,6 +236,9 @@ func evalExpr(expr ir.Expr, env *Env) (Value, error) {
 			}
 			return Value{}, syntax.SpanErrorf(e.Span, "%s: call failed (exit %d)", e.Name, result.Rc.ExitCode)
 		}
+		if result.EmptyResult {
+			return Value{}, nil
+		}
 		return result.Primary, nil
 	case *ir.MatchesExpr:
 		result, err := evalMatchesExprDetails(e, env)
@@ -299,6 +302,9 @@ func evalArg(expr ir.Expr, env *Env) (Arg, error) {
 			return nil, err
 		}
 		if v.IsNil() {
+			if _, pureCall := expr.(*ir.PureCallExpr); pureCall {
+				return MissingArg{Span: irExprSpan(expr)}, nil
+			}
 			return nil, syntax.SpanErrorf(irExprSpan(expr), "parenthesised expression produced no value")
 		}
 		return valueToArg(v, irExprSpan(expr))

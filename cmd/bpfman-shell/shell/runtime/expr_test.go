@@ -658,7 +658,7 @@ let got = $left |> jq "."
 	assert.Equal(t, "left", scalar.Value.Raw())
 }
 
-func TestEvalExpr_Thread_NilLHSPassesAsNilArg(t *testing.T) {
+func TestEvalExpr_Thread_NullLHSPassesAsNilArg(t *testing.T) {
 	t.Parallel()
 
 	// Threading a null value into a command passes NilArg to the
@@ -668,7 +668,7 @@ func TestEvalExpr_Thread_NilLHSPassesAsNilArg(t *testing.T) {
 	// shape-test pattern `$got.status.links |> jq "length"`
 	// where the source field is the JSON value null.
 	s := NewSession()
-	s.Set("x", Value{}) // nil value
+	s.Set("x", NullValue())
 	var received []Arg
 	env := &Env{
 		Session: s,

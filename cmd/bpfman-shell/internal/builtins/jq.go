@@ -21,11 +21,12 @@ import (
 
 func init() {
 	Register(driver.Builtin{
-		Name:     "jq",
-		Handler:  HandleJQ,
-		Category: driver.CategoryIO,
-		Usage:    "jq <filter> <value>",
-		Summary:  "Apply a jq filter to a value (assignable).",
+		Name:              "jq",
+		Handler:           HandleJQ,
+		AllowsEmptyResult: true,
+		Category:          driver.CategoryIO,
+		Usage:             "jq <filter> <value>",
+		Summary:           "Apply a jq filter to a value (assignable).",
 	})
 }
 
@@ -139,10 +140,8 @@ func argToJQInput(a runtime.Arg) (any, error) {
 		return v.Value.Raw(), nil
 	case runtime.AdapterArg:
 		return v.Value.Raw(), nil
-	case runtime.NilArg:
-		// JSON null at the boundary: gojq treats Go nil as null,
-		// so filters like `length` or `type` work as the user
-		// would expect from the standalone jq CLI.
+	case runtime.NilArg, runtime.MissingArg:
+		// The jq input boundary represents missing shell values as JSON null.
 		return nil, nil
 	default:
 		return nil, fmt.Errorf("unsupported input type %T", a)

@@ -120,6 +120,41 @@ func TestScriptRun_NegativeCommandStatusRequiresAnOutcome(t *testing.T) {
 	checkCommandOutcomeContract(t, runWholeProgramStdin)
 }
 
+func TestScriptRun_QueryOutcomes(t *testing.T) {
+	t.Parallel()
+	checkQueryOutcomeContract(t, runWholeProgramStdin)
+}
+
+func checkQueryOutcomeContract(t *testing.T, run func(*testing.T, string) (string, string, error)) {
+	t.Helper()
+	for _, tc := range []struct{ filter, input, diagnostic string }{
+		{"empty", "null", ""},
+		{".", "{", "input is not valid JSON"},
+		{`1, error("query failed")`, "null", "query failed"},
+		{"halt", "null", "halt error"},
+		{"1, halt", "null", "halt error"},
+		{`try halt catch "caught"`, "null", "halt error"},
+	} {
+		t.Run(tc.filter, func(t *testing.T) {
+			script := "defer print cleaned\nlet result = (jq '" + tc.filter + "' '" + tc.input + "')\n"
+			if tc.diagnostic == "" {
+				script += "assert missing $result\nassert null (jq . null)\nlet threaded = 'null' |> jq empty\nassert $threaded.ok\n"
+				script += "let converted = $result |> jq type\nassert $converted == 'null'\n"
+				script += "let nested = (jq type (jq empty null))\nassert $nested == 'null'\n"
+			}
+			stdout, stderr, err := run(t, script+"print continued\n")
+			if tc.diagnostic == "" {
+				require.NoError(t, err, stderr)
+				assert.Equal(t, "continued\ncleaned\n", stdout)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, stderr, tc.diagnostic)
+			assert.Equal(t, "cleaned\n", stdout)
+		})
+	}
+}
+
 func checkCommandOutcomeContract(t *testing.T, run func(*testing.T, string) (string, string, error)) {
 	t.Helper()
 

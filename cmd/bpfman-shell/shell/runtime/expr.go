@@ -907,7 +907,10 @@ func resolveVarRefArgParts(name, path string, span source.Span, env *Env) (Arg, 
 		}
 		resolved = presence.Value()
 	}
-	if resolved.IsNil() || resolved.IsNull() {
+	if resolved.IsNil() {
+		return MissingArg{Name: name, Path: path, Span: span}, nil
+	}
+	if resolved.IsNull() {
 		// Terminal null is a value. Surface it as NilArg so
 		// downstream consumers (print, jq, the null/present
 		// predicates) can decide how to handle it. Commands

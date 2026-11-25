@@ -580,10 +580,13 @@ func makeExecBind(ctxFor func() context.Context, cli *cli.CLI, session *runtime.
 			rc.Stdout = stdout
 			rc.Stderr = stderr
 			primary := val
+			emptyResult := false
 			if primary.IsNil() {
+				builtin, _ := LookupBuiltin(ArgText(args[0]))
+				emptyResult = builtin.AllowsEmptyResult
 				primary = runtime.ValueFromEnvelope(rc)
 			}
-			return runtime.BindResult{Rc: rc, Primary: primary}, nil
+			return runtime.BindResult{Rc: rc, Primary: primary, EmptyResult: emptyResult}, nil
 		}
 
 		return runExternalAsBind(ctx, args, span)

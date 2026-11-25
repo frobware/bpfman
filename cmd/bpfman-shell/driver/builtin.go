@@ -75,6 +75,10 @@ type Builtin struct {
 	// when the builtin binds nothing.
 	Handler func(Ctx) (runtime.Value, error)
 
+	// AllowsEmptyResult marks a value builtin whose successful call can
+	// produce no value.
+	AllowsEmptyResult bool
+
 	// Category groups the builtin in help output; it is one of the
 	// Category* constants, or empty when ungrouped.
 	Category string

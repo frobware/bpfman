@@ -5,7 +5,6 @@ use jaq_core::{
     Compiler, Ctx, Cv, Error, RunPtr, ValXs, Vars, data,
     load::{Arena, File, Loader},
     native::{Filter, bome, run as native, v},
-    unwrap_valr,
 };
 use jaq_json::{Val, read};
 use serde_json::Value as Json;
@@ -57,9 +56,14 @@ pub(super) fn run(request: QueryRequest) -> Result<Vec<Value>, String> {
     filter
         .id
         .run((context, input))
-        .map(unwrap_valr)
         .map(|result| {
-            let value = result.map_err(|error| format!("jq: {error}"))?;
+            let value = result.map_err(|exception| match exception.get_err() {
+                Ok(error) => format!("jq: {error}"),
+                Err(exception) => match exception.get_halt() {
+                    Ok(code) => format!("jq: halt error (status {code})"),
+                    Err(_) => "jq: unexpected filter control flow".to_owned(),
+                },
+            })?;
             project(jaq_to_json(&value)?)
         })
         .collect()
