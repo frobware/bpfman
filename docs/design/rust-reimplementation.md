@@ -8972,16 +8972,16 @@ and all 92 kernel cases in `make rust-check` passed.
 
 ### Embedded jq halt
 
-Rust maps jaq's halt exception to a shell query error. jaq's
-`unwrap_valr` calls `std::process::exit` on halt, which let a filter
-return status zero and bypass shell defers. Go already reports a query
-error and runs defers.
+Both shells support `halt` and `halt_error`, with default statuses of
+0 and 5 respectively. Either form accepts an explicit signed 32-bit
+integer status. An invalid status produces an ordinary jq error.
+A valid halt bypasses jq's `try`, discards earlier filter results,
+and becomes a shell query error carrying the status. The shell stops
+the script body and runs registered defers. The error message omits
+the input to `halt_error`.
 
-The shared stdin contract checks bare halt, halt after a result, halt
-inside try, an ordinary filter error after a result, malformed input,
-and an empty result stream. Query failures run registered defers and
-stop the script body. An empty result stream allows the script to
-continue.
+The shared stdin contract covers these outcomes alongside ordinary
+filter errors, malformed input, and empty result streams.
 
 The shared regressions, Go shell race tests, and Go lint passed.
 `make rust-check` passed all 92 kernel cases. Both shells passed the

@@ -2,11 +2,12 @@
 
 use bpfman_shell_runtime::{QueryInput, QueryRequest, Value};
 use jaq_core::{
-    Compiler, Ctx, Cv, Error, RunPtr, ValXs, Vars, data,
+    Compiler, Ctx, Cv, Error, Exn, RunPtr, ValXs, Vars, data,
     load::{Arena, File, Loader},
     native::{Filter, bome, run as native, v},
 };
 use jaq_json::{Val, read};
+use jaq_std::ValT;
 use serde_json::Value as Json;
 
 use super::{bpfman::project, files::to_json};
@@ -18,10 +19,15 @@ pub(super) fn run(request: QueryRequest) -> Result<Vec<Value>, String> {
         .chain(jaq_std::defs())
         .chain(jaq_json::defs())
         .filter(|def| !matches!(def.name, "debug" | "stderr" | "halt_error"));
-    let custom: [Filter<RunPtr<Data>>; 3] = [
+    let custom: [Filter<RunPtr<Data>>; 6] = [
         ("fromjson", v(0), from_json),
         ("tojson", v(0), serialize_json),
         ("env", v(0), empty_environment),
+        ("halt", v(1), halt_with_status),
+        ("halt_error", v(1), halt_with_status),
+        ("halt_error", v(0), |_| {
+            Box::new(std::iter::once(Err(Exn::halt(5))))
+        }),
     ];
     let functions = jaq_core::funs()
         .chain(jaq_std::funs())
@@ -29,7 +35,7 @@ pub(super) fn run(request: QueryRequest) -> Result<Vec<Value>, String> {
         .filter(|(name, _, _)| {
             !matches!(
                 *name,
-                "fromjson" | "tojson" | "env" | "debug_empty" | "stderr_empty"
+                "fromjson" | "tojson" | "env" | "debug_empty" | "stderr_empty" | "halt"
             )
         })
         .chain(custom.into_iter().map(native::<Data>));
@@ -102,4 +108,14 @@ fn serialize_json(cv: Cv<'_, Data>) -> ValXs<'_, Val> {
 
 fn empty_environment(_: Cv<'_, Data>) -> ValXs<'_, Val> {
     bome(Ok(Val::obj(Default::default())))
+}
+
+fn halt_with_status(mut cv: Cv<'_, Data>) -> ValXs<'_, Val> {
+    let status = cv.0.pop_var().as_f64().filter(|status| {
+        (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(status) && status.fract() == 0.0
+    });
+    Box::new(std::iter::once(Err(match status {
+        Some(status) => Exn::halt(status as i32),
+        None => Error::str("halt status must be a signed 32-bit integer").into(),
+    })))
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,7 +20,26 @@ import (
 	"github.com/bpfman/bpfman/cmd/bpfman-shell/shell/semantics"
 )
 
+var jqHaltDefinitions []*gojq.FuncDef
+
 func init() {
+	// The first definition calls gojq's native halt_error, which bypasses jq try.
+	query, err := gojq.Parse(`
+		def halt($status):
+			if ($status | type) == "number"
+				and $status >= -2147483648 and $status <= 2147483647
+				and ($status | floor) == $status
+			then null | halt_error($status)
+			else error("halt status must be a signed 32-bit integer")
+			end;
+		def halt_error($status): halt($status);
+		null
+	`)
+	if err != nil {
+		panic(err)
+	}
+	jqHaltDefinitions = query.FuncDefs
+
 	Register(driver.Builtin{
 		Name:              "jq",
 		Handler:           HandleJQ,
@@ -61,6 +81,8 @@ func HandleJQ(c driver.Ctx) (runtime.Value, error) {
 		return runtime.Value{}, fmt.Errorf("jq: parse filter: %w", err)
 	}
 
+	query.FuncDefs = append(slices.Clone(jqHaltDefinitions), query.FuncDefs...)
+
 	input, err := argToJQInput(args[1])
 	if err != nil {
 		return runtime.Value{}, fmt.Errorf("jq: %w", err)
@@ -72,6 +94,9 @@ func HandleJQ(c driver.Ctx) (runtime.Value, error) {
 		v, hasMore := iter.Next()
 		if !hasMore {
 			break
+		}
+		if halt, ok := v.(*gojq.HaltError); ok {
+			return runtime.Value{}, fmt.Errorf("jq: halt error (status %d)", halt.ExitCode())
 		}
 		if iterErr, ok := v.(error); ok {
 			return runtime.Value{}, fmt.Errorf("jq: %w", iterErr)

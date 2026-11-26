@@ -131,9 +131,17 @@ func checkQueryOutcomeContract(t *testing.T, run func(*testing.T, string) (strin
 		{"empty", "null", ""},
 		{".", "{", "input is not valid JSON"},
 		{`1, error("query failed")`, "null", "query failed"},
-		{"halt", "null", "halt error"},
+		{"halt", "null", "halt error (status 0)"},
 		{"1, halt", "null", "halt error"},
 		{`try halt catch "caught"`, "null", "halt error"},
+		{"halt(17)", "null", "halt error (status 17)"},
+		{"halt(17.0)", "null", "halt error (status 17)"},
+		{"halt(1.5)", "null", "halt status must be a signed 32-bit integer"},
+		{"halt_error(2147483648)", "null", "halt status must be a signed 32-bit integer"},
+		{`halt_error("17")`, "null", "halt status must be a signed 32-bit integer"},
+		{`1, (try halt(17) catch "caught")`, "null", "halt error (status 17)"},
+		{`("private " + "payload") | halt_error`, "null", "halt error (status 5)"},
+		{`1, (try (("private " + "payload") | halt_error(23)) catch "caught")`, "null", "halt error (status 23)"},
 	} {
 		t.Run(tc.filter, func(t *testing.T) {
 			script := "defer print cleaned\nlet result = (jq '" + tc.filter + "' '" + tc.input + "')\n"
@@ -150,6 +158,7 @@ func checkQueryOutcomeContract(t *testing.T, run func(*testing.T, string) (strin
 			}
 			require.Error(t, err)
 			assert.Contains(t, stderr, tc.diagnostic)
+			assert.NotContains(t, stderr, "private payload")
 			assert.Equal(t, "cleaned\n", stdout)
 		})
 	}
