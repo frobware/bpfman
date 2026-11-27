@@ -8970,6 +8970,20 @@ unchanged after detach. All 256 targeted round-trips, three concurrent
 Go file corpus repeats, both shells' file and local-image corpora,
 and all 92 kernel cases in `make rust-check` passed.
 
+### Embedded jq number validation
+
+Both shells validate numeric input before evaluating the filter, including
+numbers inside arrays and objects and members overwritten by duplicate keys.
+Valid duplicate keys keep the last value. Integer forms retain arbitrary
+precision. Decimal and exponent forms must fit in a finite binary64 value.
+A non-finite or out-of-range result fails the whole query, discards earlier
+results, stops the script body, and runs registered defers.
+
+The shared stdin contract covers overflowing input that the filter would
+otherwise ignore, scalar and nested output overflow, NaN, and a failure after
+an earlier result. It also checks finite exponent input and exact round-trip
+of an integer beyond the binary64 range.
+
 ### Embedded jq halt
 
 Both shells support `halt` and `halt_error`, with default statuses of

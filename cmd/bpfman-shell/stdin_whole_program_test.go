@@ -130,6 +130,13 @@ func checkQueryOutcomeContract(t *testing.T, run func(*testing.T, string) (strin
 	for _, tc := range []struct{ filter, input, diagnostic string }{
 		{"empty", "null", ""},
 		{".", "{", "input is not valid JSON"},
+		{".", "1e400", "jq: input"},
+		{"type", `{"nested":[-1e400]}`, "jq: input"},
+		{".n", `{"n":1e400,"n":0}`, "jq: input contains a number out of range"},
+		{".nested", `{"nested":[{"n":-1e400,"n":0}]}`, "jq: input contains a number out of range"},
+		{"1e400", "null", "jq: JSON output"},
+		{"1, {nested: [-1e400]}", "null", "jq: JSON output"},
+		{"nan", "null", "jq: JSON output"},
 		{`1, error("query failed")`, "null", "query failed"},
 		{"halt", "null", "halt error (status 0)"},
 		{"1, halt", "null", "halt error"},
@@ -162,6 +169,19 @@ func checkQueryOutcomeContract(t *testing.T, run func(*testing.T, string) (strin
 			assert.Equal(t, "cleaned\n", stdout)
 		})
 	}
+
+	largeInteger := "1" + strings.Repeat("0", 400) + "1"
+	stdout, stderr, err := run(t, `let result = (jq '. == 1e308' '1e308')
+assert $result
+let duplicate = (jq '.n' '{"n":1,"n":2}')
+assert $duplicate == 2
+let text = (jq '.n' '{"n":"escaped \" quote and 1e400"}')
+assert $text == 'escaped " quote and 1e400'
+let integer = (jq '.' '`+largeInteger+`')
+print $integer
+`)
+	require.NoError(t, err, stderr)
+	assert.Equal(t, largeInteger+"\n", stdout)
 }
 
 func checkCommandOutcomeContract(t *testing.T, run func(*testing.T, string) (string, string, error)) {

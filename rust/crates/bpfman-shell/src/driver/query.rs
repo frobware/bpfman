@@ -1,6 +1,7 @@
 //! Embedded jq evaluation at the shell's effect boundary.
 
 use bpfman_shell_runtime::{QueryInput, QueryRequest, Value};
+use bpfman_shell_syntax::is_json_number;
 use jaq_core::{
     Compiler, Ctx, Cv, Error, Exn, RunPtr, ValXs, Vars, data,
     load::{Arena, File, Loader},
@@ -54,10 +55,18 @@ pub(super) fn run(request: QueryRequest) -> Result<Vec<Value>, String> {
         .map_err(|error| format!("jq: compile filter: {error:?}"))?;
 
     let input = match request.input {
-        QueryInput::JsonText(text) => parse_json(text.as_bytes())
-            .map_err(|error| format!("jq: input is not valid JSON: {error}"))?,
-        QueryInput::Value(value) => json_to_jaq(&to_json(&value)?)?,
+        QueryInput::JsonText(text) => {
+            let value = serde_json::from_str(&text)
+                .map_err(|error| format!("jq: input is not valid JSON: {error}"))?;
+            if !has_finite_number_tokens(&text) {
+                return Err("jq: input contains a number out of range".to_owned());
+            }
+            value
+        }
+        QueryInput::Value(value) => to_json(&value)?,
     };
+    let input = json_to_jaq(&input).map_err(|error| format!("jq: input: {error}"))?;
+
     let context = Ctx::<Data>::new(&filter.lut, Vars::new([]));
     filter
         .id
@@ -70,9 +79,43 @@ pub(super) fn run(request: QueryRequest) -> Result<Vec<Value>, String> {
                     Err(_) => "jq: unexpected filter control flow".to_owned(),
                 },
             })?;
-            project(jaq_to_json(&value)?)
+            project(jaq_to_json(&value)?).map_err(|error| format!("jq: JSON output: {error}"))
         })
         .collect()
+}
+
+// Scan syntactically valid JSON so overwritten object members are checked too.
+fn has_finite_number_tokens(text: &str) -> bool {
+    let mut chars = text.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        match ch {
+            '"' => {
+                while let Some((_, ch)) = chars.next() {
+                    match ch {
+                        '"' => break,
+                        '\\' => {
+                            chars.next();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            '-' | '0'..='9' => {
+                while chars
+                    .peek()
+                    .is_some_and(|&(_, ch)| matches!(ch, '0'..='9' | '.' | 'e' | 'E' | '+' | '-'))
+                {
+                    chars.next();
+                }
+                let end = chars.peek().map_or(text.len(), |&(index, _)| index);
+                if !is_json_number(&text[start..end]) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 fn parse_json(text: &[u8]) -> Result<Val, String> {

@@ -6,8 +6,10 @@ package builtins
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"slices"
 	"strconv"
@@ -87,6 +89,9 @@ func HandleJQ(c driver.Ctx) (runtime.Value, error) {
 	if err != nil {
 		return runtime.Value{}, fmt.Errorf("jq: %w", err)
 	}
+	if !hasFiniteJQNumbers(input) {
+		return runtime.Value{}, errors.New("jq: input contains a number out of range")
+	}
 
 	iter := query.Run(input)
 	var results []any
@@ -101,7 +106,11 @@ func HandleJQ(c driver.Ctx) (runtime.Value, error) {
 		if iterErr, ok := v.(error); ok {
 			return runtime.Value{}, fmt.Errorf("jq: %w", iterErr)
 		}
-		results = append(results, normaliseJQValue(v))
+		result := normaliseJQValue(v)
+		if !hasFiniteJQNumbers(result) {
+			return runtime.Value{}, errors.New("jq: JSON output contains a non-finite number or a number out of range")
+		}
+		results = append(results, result)
 	}
 	switch len(results) {
 	case 0:
@@ -111,6 +120,33 @@ func HandleJQ(c driver.Ctx) (runtime.Value, error) {
 	default:
 		return wrapJQResult(results), nil
 	}
+}
+
+// Integers retain arbitrary precision. Decimal and exponent forms must fit
+// in a finite float64, including inside arrays and objects.
+func hasFiniteJQNumbers(value any) bool {
+	switch v := value.(type) {
+	case float64:
+		return !math.IsNaN(v) && !math.IsInf(v, 0)
+	case json.Number:
+		if strings.ContainsAny(v.String(), ".eE") {
+			_, err := v.Float64()
+			return err == nil
+		}
+	case []any:
+		for _, item := range v {
+			if !hasFiniteJQNumbers(item) {
+				return false
+			}
+		}
+	case map[string]any:
+		for _, item := range v {
+			if !hasFiniteJQNumbers(item) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // firstFlagArg returns the text of the first "-x" or "--long"
@@ -186,6 +222,22 @@ func decodeJQScalar(text string) (any, error) {
 	}
 	if err := dec.Decode(new(any)); err != io.EOF {
 		return nil, fmt.Errorf("input is not valid JSON: trailing data after value")
+	}
+
+	// Token iteration sees object members that Decode overwrote.
+	tokens := json.NewDecoder(strings.NewReader(text))
+	tokens.UseNumber()
+	for {
+		token, err := tokens.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("input is not valid JSON: %w", err)
+		}
+		if !hasFiniteJQNumbers(token) {
+			return nil, errors.New("input contains a number out of range")
+		}
 	}
 	return v, nil
 }
