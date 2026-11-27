@@ -1257,7 +1257,8 @@ impl<'a> Machine<'a> {
                 let index = if let Some(variable) = index.strip_prefix('$') {
                     find(variable)
                         .and_then(Value::scalar_text)
-                        .and_then(|text| text.parse::<usize>().ok())
+                        .and_then(|text| text.parse::<isize>().ok())
+                        .and_then(|index| usize::try_from(index).ok())
                 } else {
                     index.parse::<usize>().ok()
                 }

@@ -26,6 +26,7 @@ func TestRustShellFixtureContracts(t *testing.T) {
 		check func(*testing.T, func(*testing.T, string) (string, string, error))
 	}{
 		{"command-outcomes", checkCommandOutcomeContract},
+		{"dynamic-list-index", checkDynamicListIndexContract},
 		{"query-outcomes", checkQueryOutcomeContract},
 	} {
 		t.Run(contract.name, func(t *testing.T) {

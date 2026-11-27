@@ -120,6 +120,32 @@ func TestScriptRun_NegativeCommandStatusRequiresAnOutcome(t *testing.T) {
 	checkCommandOutcomeContract(t, runWholeProgramStdin)
 }
 
+func TestScriptRun_DynamicListIndex(t *testing.T) {
+	t.Parallel()
+	checkDynamicListIndexContract(t, runWholeProgramStdin)
+}
+
+func checkDynamicListIndexContract(t *testing.T, run func(*testing.T, string) (string, string, error)) {
+	t.Helper()
+	for _, tc := range []struct{ index, want string }{
+		{"-0", "42"}, {"-00", "42"}, {"+0", "42"}, {"00", "42"}, {"01", "43"},
+		{"-1", ""}, {"1.0", ""}, {" 0", ""}, {"2", ""}, {"18446744073709551616", ""},
+	} {
+		t.Run(fmt.Sprintf("%q", tc.index), func(t *testing.T) {
+			script := "defer print cleaned\nlet xs = (jq . '[42,43]')\nlet i = '" + tc.index + "'\nprint $xs[$i]\n"
+			stdout, stderr, err := run(t, script)
+			if tc.want == "" {
+				require.Error(t, err)
+				assert.Contains(t, stderr, "index")
+				assert.Equal(t, "cleaned\n", stdout)
+				return
+			}
+			require.NoError(t, err, stderr)
+			assert.Equal(t, tc.want+"\ncleaned\n", stdout)
+		})
+	}
+}
+
 func TestScriptRun_QueryOutcomes(t *testing.T) {
 	t.Parallel()
 	checkQueryOutcomeContract(t, runWholeProgramStdin)

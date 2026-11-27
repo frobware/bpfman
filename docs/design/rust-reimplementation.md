@@ -8970,6 +8970,13 @@ unchanged after detach. All 256 targeted round-trips, three concurrent
 Go file corpus repeats, both shells' file and local-image corpora,
 and all 92 kernel cases in `make rust-check` passed.
 
+### Dynamic list indices
+
+String indices accept decimal digits, leading zeroes, and an optional sign.
+Signed zero selects the first element. Negative, malformed, overflowing, and
+out-of-bounds indices fail the lookup. The shared stdin contract exercises
+these forms against both shells.
+
 ### Embedded jq number validation
 
 Both shells validate numeric input before evaluating the filter, including
