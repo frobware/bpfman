@@ -5,6 +5,8 @@ use std::fmt;
 
 use bpfman_shell_source::{Position, SourceName, SourceText, Span};
 
+use crate::expr::number_form;
+
 /// A variable name and optional field/index path.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VariableRef {
@@ -171,7 +173,7 @@ pub fn tokenise_at(start: Position, input: &str) -> Result<Vec<Token>, LexError>
                         end,
                     )
                 } else {
-                    let end = lex_word_end(bytes, i);
+                    let end = lex_word_end(&stripped, i);
                     (TokenKind::Word(stripped[i..end].into()), end)
                 }
             }
@@ -228,33 +230,60 @@ pub(crate) fn strip_comments(input: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn lex_word_end(bytes: &[u8], start: usize) -> usize {
+fn lex_word_end(input: &str, start: usize) -> usize {
+    let bytes = input.as_bytes();
     let mut i = start;
     while i < bytes.len()
-        && !matches!(
-            bytes[i],
-            b' ' | b'\t'
-                | b'\r'
-                | b'\n'
-                | b';'
-                | b'$'
-                | b'"'
-                | b'\''
-                | b'#'
-                | b'['
-                | b']'
-                | b'{'
-                | b'}'
-                | b'('
-                | b')'
-                | b'+'
-                | b'*'
-                | b'%'
-        )
+        && (!is_word_boundary(bytes[i])
+            || bytes[i] == b'+' && is_positive_exponent_sign(input, start, i))
     {
         i += 1;
     }
     i
+}
+
+fn is_word_boundary(byte: u8) -> bool {
+    matches!(
+        byte,
+        b' ' | b'\t'
+            | b'\r'
+            | b'\n'
+            | b';'
+            | b'$'
+            | b'"'
+            | b'\''
+            | b'#'
+            | b'['
+            | b']'
+            | b'{'
+            | b'}'
+            | b'('
+            | b')'
+            | b'+'
+            | b'*'
+            | b'%'
+    )
+}
+
+fn is_positive_exponent_sign(input: &str, start: usize, plus: usize) -> bool {
+    let bytes = input.as_bytes();
+    if plus < start + 2
+        || !matches!(bytes[plus - 1], b'e' | b'E')
+        || !bytes.get(plus + 1).is_some_and(u8::is_ascii_digit)
+    {
+        return false;
+    }
+
+    let mut end = plus + 2;
+    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+        end += 1;
+    }
+    if bytes.get(end).is_some_and(|&byte| !is_word_boundary(byte)) {
+        return false;
+    }
+
+    let mantissa = &input[start..plus - 1];
+    !mantissa.contains(['e', 'E']) && number_form(mantissa).is_some()
 }
 
 fn ident_start(b: u8) -> bool {

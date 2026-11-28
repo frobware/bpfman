@@ -1,6 +1,7 @@
 package syntax
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"unicode"
@@ -119,7 +120,7 @@ type Token struct {
 // Tokenise lexes input in shell mode: '-' and '/' are valid
 // word-interior characters so paths like /sys/fs/bpf and flags
 // like -x and --long stay whole. Arithmetic operators '+', '*',
-// and '%' still split without whitespace.
+// and '%' split without whitespace, except '+' in a numeric exponent.
 func Tokenise(input string) ([]Token, error) {
 	return tokeniseAt(source.Pos{Line: 1, Col: 1}, input)
 }
@@ -190,12 +191,8 @@ func tokeniseAt(start source.Pos, input string) ([]Token, error) {
 			i++
 
 		case ch == '+' || ch == '*' || ch == '%':
-			// Arithmetic operators that cannot appear inside a
-			// bare word (unlike '-' and '/', which are valid
-			// word-interior characters because of negative
-			// literals, flags, and paths). Emitting them as
-			// single-char tokens lets "1+1", "$x*2", "7%3" split
-			// cleanly without requiring surrounding whitespace.
+			// Emit operators at a token boundary. lexWord handles
+			// operators inside words and keeps numeric exponent signs.
 			tokens = emit(tokens, start, start+1, Token{Kind: TokenWord, Text: string(ch)})
 			i++
 
@@ -743,8 +740,8 @@ func scanInterpBody(input string, pos int) (int, error) {
 // ), or one of the arithmetic operators '+' / '*' / '%'.
 // Brackets and braces are terminators because they introduce or
 // close command substitution and block syntax respectively.
-// '+', '*', and '%' are terminators so "1+1" and "$x*2" split
-// without requiring whitespace around the operator.
+// '+', '*', and '%' terminate words so "1+1" and "$x*2" split
+// without whitespace. A '+' in a numeric exponent stays in the word.
 //
 // In shell mode '-' and '/' stay as word-interior characters: '-'
 // is part of negative literals ("-3") and flags ("-x", "--long");
@@ -752,18 +749,43 @@ func scanInterpBody(input string, pos int) (int, error) {
 func lexWord(input string, pos int) (Token, int) {
 	i := pos
 	for i < len(input) {
-		ch := input[i]
-		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == ';' ||
-			ch == '$' || ch == '"' || ch == '\'' || ch == '#' ||
-			ch == '[' || ch == ']' || ch == '{' || ch == '}' ||
-			ch == '(' || ch == ')' ||
-			ch == '+' || ch == '*' || ch == '%' {
+		if isWordBoundary(input[i]) && (input[i] != '+' || !isPositiveExponentSign(input, pos, i)) {
 			break
 		}
 		i++
 	}
 	tok := Token{Kind: TokenWord, Text: input[pos:i]}
 	return tok, i - pos
+}
+
+func isWordBoundary(ch byte) bool {
+	switch ch {
+	case ' ', '\t', '\r', '\n', ';', '$', '"', '\'', '#', '[', ']', '{', '}', '(', ')', '+', '*', '%':
+		return true
+	default:
+		return false
+	}
+}
+
+func isPositiveExponentSign(input string, start, plus int) bool {
+	if plus < start+2 || plus+1 == len(input) ||
+		(input[plus-1] != 'e' && input[plus-1] != 'E') ||
+		input[plus+1] < '0' || input[plus+1] > '9' {
+		return false
+	}
+
+	end := plus + 2
+	for end < len(input) && input[end] >= '0' && input[end] <= '9' {
+		end++
+	}
+	if end < len(input) && !isWordBoundary(input[end]) {
+		return false
+	}
+
+	mantissa := input[start : plus-1]
+	first := mantissa[0]
+	return (first == '-' || first >= '0' && first <= '9') &&
+		!strings.ContainsAny(mantissa, "eE") && json.Valid([]byte(mantissa))
 }
 
 // lexAdapterRef tries to lex an adapter reference at input[pos].

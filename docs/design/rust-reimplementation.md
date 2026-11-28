@@ -9001,6 +9001,13 @@ The shared contract passed against both shells after the fix. Go shell race
 tests and lint passed. `make rust-check` passed all 92 kernel cases, and
 the file and local-image script corpora passed for both implementations.
 
+### Positive exponent signs
+
+Both shell lexers keep `+` in a decimal exponent when the exponent ends
+at a word boundary. The shared stdin contract covers positive exponents,
+adjacent addition, preservation of argv spelling, and argument boundaries
+for nonnumeric words such as `1e+2/file`.
+
 ### Embedded jq number validation
 
 Both shells validate numeric input before evaluating the filter, including

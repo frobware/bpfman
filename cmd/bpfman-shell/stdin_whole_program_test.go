@@ -177,6 +177,10 @@ func checkNumericComparisonContract(t *testing.T, run func(*testing.T, string) (
 		"$precise != 1",
 		"1.0 == 1",
 		"0.00120 == 12E-4",
+		"12e+1 == 120.0",
+		"-1.2E+2 == -120",
+		"1e+2+3 == 103",
+		"1+2 == 3",
 		"(jq '12e+1' null) == 120.0",
 		"-1.01 < -1",
 		"1.01 > 1",
@@ -193,6 +197,11 @@ func checkNumericComparisonContract(t *testing.T, run func(*testing.T, string) (
 			require.NoError(t, err, stderr)
 		})
 	}
+	t.Run("argv spelling", func(t *testing.T) {
+		stdout, stderr, err := run(t, "print release+1 -1.2E+2 1e+2/file\n")
+		require.NoError(t, err, stderr)
+		assert.Equal(t, "release + 1 -1.2E+2 1e + 2/file\n", stdout)
+	})
 }
 
 func TestScriptRun_QueryOutcomes(t *testing.T) {

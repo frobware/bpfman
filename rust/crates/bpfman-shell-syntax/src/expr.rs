@@ -217,7 +217,7 @@ pub fn is_json_number(text: &str) -> bool {
         .is_some_and(|fractional| !fractional || text.parse::<f64>().is_ok_and(f64::is_finite))
 }
 
-fn number_form(text: &str) -> Option<bool> {
+pub(super) fn number_form(text: &str) -> Option<bool> {
     let bytes = text.as_bytes();
     let mut i = usize::from(bytes.first() == Some(&b'-'));
     match bytes.get(i) {

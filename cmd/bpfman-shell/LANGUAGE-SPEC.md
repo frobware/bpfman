@@ -146,6 +146,10 @@ structured-value positions; if it is not a valid JSON number, such as
 it (`"5s"`) when string text is intended. A token that does not start
 with a digit or a sign followed by a digit, such as `abc`, is an
 ordinary string.
+A plus sign in the exponent of a complete numeric literal stays with the
+number. For example, `12e+1` is one literal and `1e+2+3` adds three to
+one hundred. In a word with a nonnumeric suffix such as `1e+2/file`,
+the plus sign splits the word.
 Duration positions are separate from expression values: forms such as
 `poll timeout 5s every 100ms` use bare duration literals by design.
 
