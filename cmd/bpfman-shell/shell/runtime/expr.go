@@ -1461,39 +1461,16 @@ func evalSymbolicTextComparison(op, left, right string) (Value, error) {
 }
 
 func evalNumericComparison(op, left, right string) (Value, error) {
-	a, err := parseShellNumber(left, "left")
+	a, err := parseComparisonDecimal(left, "left")
+	if err != nil {
+		return Value{}, err
+	}
+	b, err := parseComparisonDecimal(right, "right")
 	if err != nil {
 		return Value{}, err
 	}
 
-	b, err := parseShellNumber(right, "right")
-	if err != nil {
-		return Value{}, err
-	}
-
-	var cmp int
-	if a.integral && b.integral {
-		cmp = a.i.Cmp(b.i)
-	} else {
-		af, err := a.float64("left")
-		if err != nil {
-			return Value{}, err
-		}
-
-		bf, err := b.float64("right")
-		if err != nil {
-			return Value{}, err
-		}
-
-		switch {
-		case af < bf:
-			cmp = -1
-		case af > bf:
-			cmp = 1
-		default:
-			cmp = 0
-		}
-	}
+	cmp := a.compare(b)
 	var pass bool
 	switch op {
 	case "==":

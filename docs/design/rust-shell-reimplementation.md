@@ -228,8 +228,9 @@ imports, supports checked and explicitly unchecked lowering, and drives
 the output, subprocess, and clock effects. The interpreter evaluates nested
 paths, interpolation, unary
 predicates, short-circuit operations, and compatible scalar comparisons.
-Integer comparisons and integral addition, subtraction, multiplication, and
-remainder are exact. Division and mixed arithmetic use finite floating point,
+Numeric comparisons use exact decimal values. String comparisons use lexical
+order. Integral addition, subtraction, multiplication, and remainder are
+exact. Division and mixed arithmetic use finite floating point,
 as in Go. The interpreter alone admits the pure arithmetic closure
 `num-bigint` 0.4.6, `num-integer` 0.1.47, and `num-traits` 0.2.19, all
 MIT or Apache-2.0. Deterministic expression builtins now cover range, zip,

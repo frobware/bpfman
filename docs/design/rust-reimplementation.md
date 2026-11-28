@@ -8989,6 +8989,18 @@ including when wrapped in parentheses. For example, the filter
 list index. Explicit rounding with `floor` makes it usable as an index.
 Computed jq results follow their embedded engine's numeric semantics.
 
+### Typed numeric comparisons
+
+Go and Rust compare typed numbers by exact decimal value. The shared stdin
+contract covers a jq literal just above one, mixed comparisons above the
+binary64 integer precision limit, tiny nonzero values, signed zero, and quoted
+strings. Both shells previously rounded the narrow differences during numeric
+comparison. Quoted strings use lexical order.
+
+The shared contract passed against both shells after the fix. Go shell race
+tests and lint passed. `make rust-check` passed all 92 kernel cases, and
+the file and local-image script corpora passed for both implementations.
+
 ### Embedded jq number validation
 
 Both shells validate numeric input before evaluating the filter, including

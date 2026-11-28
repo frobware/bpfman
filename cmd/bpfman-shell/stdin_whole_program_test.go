@@ -165,6 +165,36 @@ func checkDynamicListIndexContract(t *testing.T, run func(*testing.T, string) (s
 	})
 }
 
+func TestScriptRun_NumericComparison(t *testing.T) {
+	t.Parallel()
+	checkNumericComparisonContract(t, runWholeProgramStdin)
+}
+
+func checkNumericComparisonContract(t *testing.T, run func(*testing.T, string) (string, string, error)) {
+	t.Helper()
+	for _, assertion := range []string{
+		"$precise > 1",
+		"$precise != 1",
+		"1.0 == 1",
+		"0.00120 == 12E-4",
+		"(jq '12e+1' null) == 120.0",
+		"-1.01 < -1",
+		"1.01 > 1",
+		"-0e999999999999999999999 == 0",
+		"1e-999999999999999999999 > 0",
+		"-1e-999999999999999999999 < 0",
+		"1e308 > 9e307",
+		"9007199254740993 > 9007199254740992.0",
+		"'1.0' != '1'",
+		"'10' < '2'",
+	} {
+		t.Run(assertion, func(t *testing.T) {
+			_, stderr, err := run(t, "let precise = (jq '1.00000000000000000001' null)\nassert "+assertion+"\n")
+			require.NoError(t, err, stderr)
+		})
+	}
+}
+
 func TestScriptRun_QueryOutcomes(t *testing.T) {
 	t.Parallel()
 	checkQueryOutcomeContract(t, runWholeProgramStdin)

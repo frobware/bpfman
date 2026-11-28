@@ -26,12 +26,9 @@ pub(super) fn evaluate(op: Op, left: Value, right: Value) -> Result<Value, Strin
         (Value::Bool(_), Value::Bool(_)) => {
             return Err("booleans support only == and !=".to_owned());
         }
-        (Value::Number(a), Value::Number(b)) => match (integer(a), integer(b)) {
-            (Some(a), Some(b)) => a.cmp(&b),
-            _ => float(a)?
-                .partial_cmp(&float(b)?)
-                .ok_or("invalid numeric comparison")?,
-        },
+        (Value::Number(a), Value::Number(b)) => {
+            Decimal::from_number(a)?.cmp(&Decimal::from_number(b)?)
+        }
         _ => {
             return Err(format!(
                 "binary {op}: cannot compare {} to {}; coerce explicitly (e.g. \"$x |> jq tonumber\" for stringy numeric input)",
@@ -49,6 +46,63 @@ pub(super) fn evaluate(op: Op, left: Value, right: Value) -> Result<Value, Strin
         GreaterEqual => order.is_ge(),
         _ => return Err("expected comparison operator".to_owned()),
     }))
+}
+
+// The digits give a normalized magnitude in [0.1, 1). Keeping the power
+// separate avoids allocating zeroes or narrowing an exponent to a machine word.
+struct Magnitude {
+    digits: String,
+    power: BigInt,
+}
+
+impl Magnitude {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.power
+            .cmp(&other.power)
+            .then_with(|| self.digits.cmp(&other.digits))
+    }
+}
+
+enum Decimal {
+    Negative(Magnitude),
+    Zero,
+    Positive(Magnitude),
+}
+
+impl Decimal {
+    fn from_number(number: &Number) -> Result<Self, String> {
+        let text = number.as_str();
+        let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+        let unsigned = mantissa.strip_prefix('-').unwrap_or(mantissa);
+        let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+        let digits = format!("{whole}{fraction}");
+        let digits = digits.trim_start_matches('0');
+        if digits.is_empty() {
+            return Ok(Self::Zero);
+        }
+        let exponent: BigInt = exponent
+            .parse()
+            .map_err(|_| format!("invalid exponent in number {text:?}"))?;
+        let magnitude = Magnitude {
+            digits: digits.trim_end_matches('0').to_owned(),
+            power: exponent + BigInt::from(digits.len()) - BigInt::from(fraction.len()),
+        };
+        Ok(if mantissa.starts_with('-') {
+            Self::Negative(magnitude)
+        } else {
+            Self::Positive(magnitude)
+        })
+    }
+
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Negative(a), Self::Negative(b)) => b.cmp(a),
+            (Self::Zero, Self::Zero) => Ordering::Equal,
+            (Self::Positive(a), Self::Positive(b)) => a.cmp(b),
+            (Self::Negative(_), _) | (Self::Zero, Self::Positive(_)) => Ordering::Less,
+            (Self::Positive(_), _) | (Self::Zero, Self::Negative(_)) => Ordering::Greater,
+        }
+    }
 }
 
 fn kind(value: &Value) -> &'static str {

@@ -132,12 +132,10 @@ file lifecycle is owned by the dispatching command or job.
 
 ## 5. Numbers
 
-Integer-shaped JSON numbers are stored and compared exactly at any
-width: equality and the integer operators `+`, `-`, `*`, and `%` never
-lose precision the way 64-bit floating point would past 2^53. Division,
-and any operation with a fractional or exponent-form operand, produces
-a floating-point number; a result that is not finite (NaN or infinity)
-is an error rather than a value.
+Integer-shaped JSON numbers are stored exactly at any width. The arithmetic
+operators `+`, `-`, `*`, and `%` preserve that precision when both operands
+are integer-shaped. Division and arithmetic with a fractional or exponent-form
+operand produce a floating-point number. A non-finite result is an error.
 
 Numeric literals must either be valid JSON numbers or fail; they must
 not silently become strings merely
@@ -153,7 +151,8 @@ Duration positions are separate from expression values: forms such as
 
 Comparisons are strict by kind:
 
-- number-to-number comparisons are numeric (exact for integers);
+- number-to-number comparisons use exact decimal values, so `1.0 == 1`
+  and `1.00000000000000000001 > 1`;
 - string-to-string comparisons use lexical text comparison;
 - boolean-to-boolean comparisons support only `==` and `!=`;
 - null supports only `==` and `!=`: it equals null and differs from every
