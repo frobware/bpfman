@@ -1255,10 +1255,14 @@ impl<'a> Machine<'a> {
             if let Some(index_path) = path.strip_prefix('[') {
                 let (index, rest) = index_path.split_once(']').ok_or("unclosed index")?;
                 let index = if let Some(variable) = index.strip_prefix('$') {
-                    find(variable)
-                        .and_then(Value::scalar_text)
-                        .and_then(|text| text.parse::<isize>().ok())
-                        .and_then(|index| usize::try_from(index).ok())
+                    match find(variable) {
+                        Some(Value::Number(number)) => number.list_index(),
+                        Some(Value::String(text)) => text
+                            .parse::<isize>()
+                            .ok()
+                            .and_then(|index| usize::try_from(index).ok()),
+                        _ => None,
+                    }
                 } else {
                     index.parse::<usize>().ok()
                 }

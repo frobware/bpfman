@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -300,6 +302,19 @@ func TestEvalExpr_VarRef_DynamicIndex_Negative(t *testing.T) {
 	_, err := evalLoweredExpr(&syntax.VarRefExpr{Name: "xs", Path: "[$i]"}, evalEnv(s))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "out of range")
+}
+
+func TestValueToIndex_RejectsUnrepresentableFloats(t *testing.T) {
+	t.Parallel()
+
+	limit := math.Ldexp(1, strconv.IntSize-1)
+	for _, value := range []float64{limit, math.Nextafter(-limit, math.Inf(-1)), math.Inf(1), math.Inf(-1)} {
+		t.Run(strconv.FormatFloat(value, 'g', -1, 64), func(t *testing.T) {
+			t.Parallel()
+			_, err := valueToIndex(ValueFromAny(value))
+			require.Error(t, err)
+		})
+	}
 }
 
 // TestEvalExpr_VarRef_DynamicIndex_BracedForm confirms the

@@ -23,6 +23,34 @@ impl Number {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Convert the exact decimal value to a nonnegative list index.
+    pub(crate) fn list_index(&self) -> Option<usize> {
+        let (mantissa, exponent) = self.0.split_once(['e', 'E']).unwrap_or((&self.0, "0"));
+        let unsigned = mantissa.strip_prefix('-').unwrap_or(mantissa);
+        let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+        let digits = format!("{whole}{fraction}");
+        let digits = digits.trim_start_matches('0');
+        if digits.is_empty() {
+            return Some(0);
+        }
+        if mantissa.starts_with('-') {
+            return None;
+        }
+        let significant = digits.trim_end_matches('0');
+        let trailing_zeros = isize::try_from(digits.len() - significant.len()).ok()?;
+        let decimal_places = isize::try_from(fraction.len()).ok()? - trailing_zeros;
+        let power = exponent
+            .parse::<isize>()
+            .ok()?
+            .checked_sub(decimal_places)?;
+        let power = u32::try_from(power).ok()?;
+        let index = significant
+            .parse::<isize>()
+            .ok()?
+            .checked_mul(10_isize.checked_pow(power)?)?;
+        usize::try_from(index).ok()
+    }
 }
 
 /// A background process capability and its immutable script-visible fields.

@@ -1028,23 +1028,18 @@ func resolveDynamicPath(path string, env *Env, span source.Span) (string, error)
 	return b.String(), nil
 }
 
-// valueToIndex converts a scalar Value to an int suitable for array
-// indexing. Accepts json.Number (the shape `range N` produces),
-// float64 (only if integral), and strings parseable as a base-10
-// integer. Booleans, nulls, and structured values are rejected.
-// Negative integers are returned as-is; range validation lives in
-// walkPath's indexStep handler.
+// valueToIndex converts a shell scalar to a machine-sized list index.
 func valueToIndex(v Value) (int, error) {
 	switch x := v.Raw().(type) {
 	case json.Number:
-		n, err := x.Int64()
-		if err != nil {
-			return 0, fmt.Errorf("index must be an integer, got %q", x)
+		if n, ok := decimalListIndex(string(x)); ok {
+			return n, nil
 		}
-		return int(n), nil
+		return 0, fmt.Errorf("index must be a representable integer, got %q", x)
 	case float64:
-		if x != math.Trunc(x) {
-			return 0, fmt.Errorf("index must be an integer, got %v", x)
+		limit := math.Ldexp(1, strconv.IntSize-1)
+		if x < -limit || x >= limit || x != math.Trunc(x) {
+			return 0, fmt.Errorf("index must be a representable integer, got %v", x)
 		}
 		return int(x), nil
 	case string:
@@ -1060,6 +1055,39 @@ func valueToIndex(v Value) (int, error) {
 	default:
 		return 0, fmt.Errorf("index must be a scalar integer, got %s", v.Kind())
 	}
+}
+
+// decimalListIndex converts JSON number text without rounding.
+func decimalListIndex(text string) (int, bool) {
+	if syntax.IsIntegralJSONNumber(text) {
+		n, err := strconv.Atoi(text)
+		return n, err == nil
+	}
+	if !syntax.IsJSONNumber(text) {
+		return 0, false
+	}
+	mantissa, exponent := text, "0"
+	if separator := strings.IndexAny(text, "eE"); separator >= 0 {
+		mantissa, exponent = text[:separator], text[separator+1:]
+	}
+	mantissa, negative := strings.CutPrefix(mantissa, "-")
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	if digits == "" {
+		return 0, true
+	}
+	significant := strings.TrimRight(digits, "0")
+	decimalPlaces := len(fraction) - (len(digits) - len(significant))
+	power, err := strconv.Atoi(exponent)
+	if err != nil || power < decimalPlaces || power > decimalPlaces+strconv.IntSize {
+		return 0, false
+	}
+	integer := significant + strings.Repeat("0", power-decimalPlaces)
+	if negative {
+		integer = "-" + integer
+	}
+	n, err := strconv.Atoi(integer)
+	return n, err == nil
 }
 
 // valueToArg wraps a Value in the most specific Arg variant for

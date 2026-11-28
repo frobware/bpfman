@@ -128,11 +128,16 @@ func TestScriptRun_DynamicListIndex(t *testing.T) {
 func checkDynamicListIndexContract(t *testing.T, run func(*testing.T, string) (string, string, error)) {
 	t.Helper()
 	for _, tc := range []struct{ index, want string }{
-		{"-0", "42"}, {"-00", "42"}, {"+0", "42"}, {"00", "42"}, {"01", "43"},
-		{"-1", ""}, {"1.0", ""}, {" 0", ""}, {"2", ""}, {"18446744073709551616", ""},
+		{"'-0'", "42"}, {"'-00'", "42"}, {"'+0'", "42"}, {"'00'", "42"}, {"'01'", "43"},
+		{"'-1'", ""}, {"'1.0'", ""}, {"' 0'", ""}, {"'2'", ""}, {"'18446744073709551616'", ""},
+		{"(jq '1.0' null)", "43"}, {"(jq '-0.0' null)", "42"},
+		{"(jq '0.1' null)", ""}, {"(jq '1e100' null)", ""}, {"(jq '-1.0' null)", ""},
+		{"100e-2", "43"}, {"0.0001e4", "43"}, {"-0.00e99", "42"},
+		{"1.00000000000000000001", ""}, {"1e-999999999999999999999", ""},
+		{"9223372036854775808.0", ""}, {"18446744073709551616", ""},
 	} {
 		t.Run(fmt.Sprintf("%q", tc.index), func(t *testing.T) {
-			script := "defer print cleaned\nlet xs = (jq . '[42,43]')\nlet i = '" + tc.index + "'\nprint $xs[$i]\n"
+			script := "defer print cleaned\nlet xs = (jq . '[42,43]')\nlet i = " + tc.index + "\nprint $xs[$i]\n"
 			stdout, stderr, err := run(t, script)
 			if tc.want == "" {
 				require.Error(t, err)

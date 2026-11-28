@@ -8977,6 +8977,17 @@ Signed zero selects the first element. Negative, malformed, overflowing, and
 out-of-bounds indices fail the lookup. The shared stdin contract exercises
 these forms against both shells.
 
+Numeric indices accept whole values written with a decimal point or exponent,
+including results from jq. Both runtimes convert decimal text without rounding
+and reject values outside the machine-sized integer range before list access.
+The shared contract covers fractional values, signed zero, overflow, and defer
+execution on index errors.
+
+The embedded jq engines can yield different values before index conversion.
+For example, the filter `1.00000000000000000001` yields binary64 `1` in
+Go and preserves the fractional decimal in Rust. The Go index then selects
+the second element, and Rust rejects the fractional index.
+
 ### Embedded jq number validation
 
 Both shells validate numeric input before evaluating the filter, including
