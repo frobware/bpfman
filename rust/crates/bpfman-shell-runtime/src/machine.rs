@@ -1256,7 +1256,9 @@ impl<'a> Machine<'a> {
                 let (index, rest) = index_path.split_once(']').ok_or("unclosed index")?;
                 let index = if let Some(variable) = index.strip_prefix('$') {
                     match find(variable) {
-                        Some(Value::Number(number)) => number.list_index(),
+                        Some(Value::Number(number)) => Some(number.list_index().ok_or(
+                            "list index must be a whole number within the supported range",
+                        )?),
                         Some(Value::String(text)) => text
                             .parse::<isize>()
                             .ok()

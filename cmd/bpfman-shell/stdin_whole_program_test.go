@@ -149,6 +149,20 @@ func checkDynamicListIndexContract(t *testing.T, run func(*testing.T, string) (s
 			assert.Equal(t, tc.want+"\ncleaned\n", stdout)
 		})
 	}
+	t.Run("exact jq literal", func(t *testing.T) {
+		for _, filter := range []string{"1.00000000000000000001", "(-1e-400)"} {
+			script := "defer print cleaned\nlet xs = (jq . '[42,43]')\nlet i = (jq '" + filter + "' null)\nprint $xs[$i]\n"
+			stdout, stderr, err := run(t, script)
+			require.Error(t, err, filter)
+			assert.Contains(t, stderr, "list index must be a whole number")
+			assert.Equal(t, "cleaned\n", stdout)
+		}
+	})
+	t.Run("explicit rounding", func(t *testing.T) {
+		stdout, stderr, err := run(t, "let xs = (jq . '[42,43]')\nlet i = (jq '1.00000000000000000001 | floor' null)\nprint $xs[$i]\n")
+		require.NoError(t, err, stderr)
+		assert.Equal(t, "43\n", stdout)
+	})
 }
 
 func TestScriptRun_QueryOutcomes(t *testing.T) {

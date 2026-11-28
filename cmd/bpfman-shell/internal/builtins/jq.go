@@ -20,6 +20,7 @@ import (
 	"github.com/bpfman/bpfman/cmd/bpfman-shell/driver"
 	"github.com/bpfman/bpfman/cmd/bpfman-shell/shell/runtime"
 	"github.com/bpfman/bpfman/cmd/bpfman-shell/shell/semantics"
+	"github.com/bpfman/bpfman/cmd/bpfman-shell/shell/syntax"
 )
 
 var jqHaltDefinitions []*gojq.FuncDef
@@ -83,8 +84,6 @@ func HandleJQ(c driver.Ctx) (runtime.Value, error) {
 		return runtime.Value{}, fmt.Errorf("jq: parse filter: %w", err)
 	}
 
-	query.FuncDefs = append(slices.Clone(jqHaltDefinitions), query.FuncDefs...)
-
 	input, err := argToJQInput(args[1])
 	if err != nil {
 		return runtime.Value{}, fmt.Errorf("jq: %w", err)
@@ -93,6 +92,11 @@ func HandleJQ(c driver.Ctx) (runtime.Value, error) {
 		return runtime.Value{}, errors.New("jq: input contains a number out of range")
 	}
 
+	if number, ok := jqNumericLiteral(query); ok {
+		return wrapJQResult(number), nil
+	}
+
+	query.FuncDefs = append(slices.Clone(jqHaltDefinitions), query.FuncDefs...)
 	iter := query.Run(input)
 	var results []any
 	for {
@@ -120,6 +124,25 @@ func HandleJQ(c driver.Ctx) (runtime.Value, error) {
 	default:
 		return wrapJQResult(results), nil
 	}
+}
+
+// jqNumericLiteral preserves the source decimal for a filter that consists
+// solely of a finite decimal or exponent literal. gojq already preserves
+// integer precision and continues to evaluate computations.
+func jqNumericLiteral(query *gojq.Query) (json.Number, bool) {
+	for query.Meta == nil && len(query.Imports) == 0 && len(query.FuncDefs) == 0 &&
+		query.Term != nil && len(query.Term.SuffixList) == 0 {
+		switch query.Term.Type {
+		case gojq.TermTypeQuery:
+			query = query.Term.Query
+		case gojq.TermTypeNumber, gojq.TermTypeUnary:
+			text := query.Term.String()
+			return json.Number(text), !syntax.IsIntegralJSONNumber(text) && syntax.IsJSONNumber(text)
+		default:
+			return "", false
+		}
+	}
+	return "", false
 }
 
 // Integers retain arbitrary precision. Decimal and exponent forms must fit

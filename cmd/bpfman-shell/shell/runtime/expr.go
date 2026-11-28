@@ -1035,11 +1035,11 @@ func valueToIndex(v Value) (int, error) {
 		if n, ok := decimalListIndex(string(x)); ok {
 			return n, nil
 		}
-		return 0, fmt.Errorf("index must be a representable integer, got %q", x)
+		return 0, fmt.Errorf("list index must be a whole number within the supported range, got %q", x)
 	case float64:
 		limit := math.Ldexp(1, strconv.IntSize-1)
 		if x < -limit || x >= limit || x != math.Trunc(x) {
-			return 0, fmt.Errorf("index must be a representable integer, got %v", x)
+			return 0, fmt.Errorf("list index must be a whole number within the supported range, got %v", x)
 		}
 		return int(x), nil
 	case string:

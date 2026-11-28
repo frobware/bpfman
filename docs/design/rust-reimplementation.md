@@ -8983,10 +8983,11 @@ and reject values outside the machine-sized integer range before list access.
 The shared contract covers fractional values, signed zero, overflow, and defer
 execution on index errors.
 
-The embedded jq engines can yield different values before index conversion.
-For example, the filter `1.00000000000000000001` yields binary64 `1` in
-Go and preserves the fractional decimal in Rust. The Go index then selects
-the second element, and Rust rejects the fractional index.
+A jq filter consisting solely of a JSON number preserves its exact value,
+including when wrapped in parentheses. For example, the filter
+`1.00000000000000000001` yields a fraction, and both shells reject it as a
+list index. Explicit rounding with `floor` makes it usable as an index.
+Computed jq results follow their embedded engine's numeric semantics.
 
 ### Embedded jq number validation
 
