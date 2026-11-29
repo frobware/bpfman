@@ -1,7 +1,7 @@
 # bpfman-shell Language Specification
 
-This document specifies the bpfman-shell language implemented by
-`cmd/bpfman-shell`. It is normative for script authors and for
+This document specifies the language shared by the Go and Rust
+implementations of bpfman-shell. It is normative for script authors and for
 language tooling unless it explicitly says that behaviour is
 implementation-defined, reserved, or unsettled. The surface grammar is
 documented separately in `GRAMMAR-REFERENCE.md`, and the design rationale
@@ -99,8 +99,7 @@ is one of:
 - object (`map[string]any`);
 - list (`[]any`);
 - string;
-- number (`json.Number`, with finite float results also rendered as
-  JSON-number text);
+- number (an exact decimal value, defined in §5);
 - boolean;
 - explicit JSON null;
 - absent value, used internally to mean "no result".
@@ -132,26 +131,95 @@ file lifecycle is owned by the dispatching command or job.
 
 ## 5. Numbers
 
-Integer-shaped JSON numbers are stored exactly at any width. The arithmetic
-operators `+`, `-`, `*`, and `%` preserve that precision when both operands
-are integer-shaped. Division and arithmetic with a fractional or exponent-form
-operand produce a floating-point number. A non-finite result is an error.
+### Numeric values
 
-Numeric literals must either be valid JSON numbers or fail; they must
-not silently become strings merely
-because they are malformed or out of range. A digit-leading token, or a
-sign followed by a digit, is read as a numeric literal in expression and
-structured-value positions; if it is not a valid JSON number, such as
-`5s` or `-3s`, parsing/checking must reject it before evaluation. Quote
-it (`"5s"`) when string text is intended. A token that does not start
-with a digit or a sign followed by a digit, such as `abc`, is an
-ordinary string.
-A plus sign in the exponent of a complete numeric literal stays with the
-number. For example, `12e+1` is one literal and `1e+2+3` adds three to
-one hundred. In a word with a nonnumeric suffix such as `1e+2/file`,
-the plus sign splits the word.
-Duration positions are separate from expression values: forms such as
-`poll timeout 5s every 100ms` use bare duration literals by design.
+A number denotes an exact finite decimal. Its value is a signed integer
+coefficient times ten raised to an integer exponent. The coefficient of
+a nonzero value has no trailing decimal zeroes. Zero has coefficient and
+exponent zero. Consequently `1`, `1.0`, and `1e0` denote the same value,
+and `-0` denotes zero.
+
+A numeric literal uses JSON number syntax. In expression and structured
+value positions, a digit-leading token or a sign followed by a digit is
+read as a numeric literal. Invalid forms such as `5s` and `-3s` are errors.
+Quote them when text is intended. A plus sign in the exponent stays with
+a complete numeric literal. For example, `12e+1` is one literal and
+`1e+2+3` adds three to one hundred. In a word with a nonnumeric suffix
+such as `1e+2/file`, the plus sign splits the word. Duration positions
+have their own syntax, such as `poll timeout 5s every 100ms`.
+
+A number token may contain at most 16384 ASCII bytes. Its explicit
+exponent, if present, must be between −4096 and 4096 inclusive.
+A normalised nonzero value may have at most 4096 coefficient digits
+and an exponent between −4096 and 4096 inclusive. Zero is subject to
+the same input token limits. A literal, conversion, or arithmetic
+result outside these limits is a numeric range error. For arithmetic,
+apply the value limits to the exact, normalised result. Implementations
+must check input limits before expanding exponents and bound arithmetic
+work using these limits. These bounds admit every 64-bit integer and
+keep the plain decimal representation of any accepted value below the
+token limit, so rendering and parsing round-trip.
+
+### Arithmetic
+
+Arithmetic accepts numbers. A string operand is an error whether its
+type is known at check time or discovered during evaluation.
+
+| Operation | Result |
+| --- | --- |
+| Unary `-` | Exact change of sign |
+| `+`, `-`, `*` | Exact sum, difference, or product |
+| `/` | Exact quotient if it has a finite decimal representation |
+| `%` | Exact remainder using the quotient truncated toward zero |
+
+Division and remainder with a zero divisor are errors. Division whose
+quotient repeats raises an error. For example, `1 / 8` is `0.125`,
+`1 / 3` is an error, and `-5 % 3` is `-2`. Remainder uses the
+truncated quotient even when division itself would raise an error.
+There is no implicit rounding, overflow to infinity, or underflow
+to zero.
+
+### Conversion and rendering
+
+`decimal TEXT` is a pure builtin that parses a single string using the
+same syntax and limits as numeric literals. It accepts the entire
+string without trimming whitespace. Invalid text or an argument of
+another kind is an error. For example, `(decimal "42") + 1` is `43`.
+A bare word passed to `decimal` is text, as it is for other commands.
+A `number` parameter annotation also parses bare command words at that
+explicitly typed input boundary.
+
+List indices, `range`, `u32le`, and `u64le` require whole numbers within
+their respective bounds. A typed numeric argument is checked by value.
+A string index accepts base-ten digits with an optional sign. The integer
+builtins accept text in their unsigned integer argument syntax, including
+decimal and base prefixes such as `0x`. Thus `u32le 1.0` is an invalid
+integer word, and `u32le (1.0)` accepts the number one.
+
+When a number is rendered as scalar text, use plain decimal notation
+with a leading zero before a fractional point, no trailing fractional
+zeroes, and no decimal point for a whole number. Zero renders as `0`.
+The same spelling is used for numbers in shell-owned JSON serialization.
+For example, `let n = 1.00e+2` followed by `print $n` prints `100`.
+A bare command word such as `print 1.00e+2` passes the word's spelling as
+text.
+
+JSON input read by the shell uses the same numeric limits. The input
+argument to `jq` accepts bare words and directly quoted words as JSON
+text. An evaluated argument enters the filter as a value of its existing
+kind. For example, `jq type "42"` passes the JSON number forty-two, while
+`let text = "42"` followed by `jq type $text` passes a string. The adapter
+represents absence as JSON null.
+
+Embedded `jq` filters have their own numeric rules and may round or
+convert numbers during evaluation. A numeric result entering the shell
+denotes the decimal returned by the engine, subject to the shell's
+numeric limits. The adapter also rejects decimal-point and exponent-form
+numbers at its input and output boundaries when conversion to binary64
+overflows. This check permits underflow. Use `decimal` for exact
+conversion of text inside shell expressions.
+
+### Comparisons
 
 Comparisons are strict by kind:
 
@@ -163,10 +231,6 @@ Comparisons are strict by kind:
   present non-null value, including objects, lists, and typed records;
 - other cross-kind comparisons and structured-to-structured comparisons are
   errors. Absent values cannot be compared, including against null.
-
-Arithmetic operands must be numeric. Division and modulo by zero are
-errors. The sign of integer remainder follows Go `big.Int.Rem`
-semantics.
 
 ## 6. Expressions
 
@@ -198,9 +262,9 @@ paths. `matches exhaustive` additionally requires that the checked shape
 not contain unspecified fields.
 
 Pure builtins are side-effect-free expression functions registered by
-the shell. The current surface includes `jq`, `range`, `zip`, `u32le`,
-and `u64le`. Static arity checks may reject incorrect pure builtin
-calls before execution.
+the shell. The builtin surface includes `decimal`, `jq`, `range`, `zip`,
+`u32le`, and `u64le`. Static arity checks may reject incorrect pure
+builtin calls before execution.
 
 ## 7. Command Forms and Envelopes
 

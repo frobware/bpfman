@@ -2379,7 +2379,7 @@ func (p *exprParser) parsePureCallArg(name string) (Expr, error) {
 			return nil, spanErrorf(openTok.Span, "missing ')' to close parenthesised expression")
 		}
 		p.advance()
-		return inner, nil
+		return evaluatedArgument(inner), nil
 	}
 	if t.Kind == TokenWord && t.Text == "[" {
 		return p.parseListLiteral()
@@ -2394,9 +2394,6 @@ func (p *exprParser) parsePureCallArg(name string) (Expr, error) {
 		}
 		if isKeywordWord(t, "and") || isKeywordWord(t, "or") || isKeywordWord(t, "not") {
 			return nil, spanErrorf(t.Span, "%s: unexpected %q in argument position", name, t.Text)
-		}
-		if err := validateExpressionWordLiteral(t); err != nil {
-			return nil, err
 		}
 	case TokenQuoted, TokenVarRef, TokenAdapterRef, TokenInterpString:
 		// Recognised primary tokens; fall through to consume.
@@ -2416,6 +2413,13 @@ func (p *exprParser) parseMatchesBlockExpr(matchesLoc source.Pos, exhaustive boo
 
 	p.pos = sub.pos
 	return block, nil
+}
+
+func evaluatedArgument(expr Expr) Expr {
+	if literal, ok := expr.(*LiteralExpr); ok {
+		literal.Evaluated = true
+	}
+	return expr
 }
 
 // parseCommandArgs turns a command's token run into argument
@@ -2461,7 +2465,7 @@ func parseCommandArgs(tokens []Token) ([]Expr, error) {
 				return nil, err
 			}
 
-			exprs = append(exprs, e)
+			exprs = append(exprs, evaluatedArgument(e))
 			i = end + 1
 			continue
 		}

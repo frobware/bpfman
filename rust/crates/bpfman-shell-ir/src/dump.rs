@@ -275,6 +275,7 @@ impl fmt::Display for Expression {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.node {
             ExpressionKind::Word(word) => f.write_str(word),
+            ExpressionKind::EvaluatedLiteral(value) => write!(f, "({value})"),
             ExpressionKind::Quoted(word) => write!(f, "{word:?}"),
             ExpressionKind::Variable(variable) => {
                 f.write_str("$")?;
@@ -432,6 +433,7 @@ fn builtin_name(builtin: PureBuiltin) -> &'static str {
     use PureBuiltin as B;
     match builtin {
         B::Jq => "jq",
+        B::Decimal => "decimal",
         B::U32Le => "u32le",
         B::U64Le => "u64le",
         B::Range => "range",

@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/bpfman/bpfman/cmd/bpfman-shell/shell/ir"
@@ -123,17 +122,7 @@ func evalExpr(expr ir.Expr, env *Env) (Value, error) {
 		}
 
 		if isArithmeticOpText(e.Op) {
-			left, err := leftV.Scalar()
-			if err != nil {
-				return Value{}, syntax.SpanErrorf(e.Span, "binary %s: left: %v", e.Op, err)
-			}
-
-			right, err := rightV.Scalar()
-			if err != nil {
-				return Value{}, syntax.SpanErrorf(e.Span, "binary %s: right: %v", e.Op, err)
-			}
-
-			v, err := evalArithmetic(e.Op, left, right)
+			v, err := evalArithmetic(e.Op, leftV, rightV)
 			if err != nil {
 				return Value{}, syntax.SpanErrorf(e.Span, "%v", err)
 			}
@@ -202,16 +191,15 @@ func evalExpr(expr ir.Expr, env *Env) (Value, error) {
 			return Value{}, err
 		}
 
-		s, err := v.Scalar()
+		number, err := decimalOperand(v)
 		if err != nil {
 			return Value{}, syntax.SpanErrorf(e.Span, "negate: %v", err)
 		}
-
-		x, err := strconv.ParseFloat(s, 64)
+		result, err := decimalResult(number.Neg(number))
 		if err != nil {
-			return Value{}, syntax.SpanErrorf(e.Span, "negate: operand %q is not numeric", s)
+			return Value{}, syntax.SpanErrorf(e.Span, "negate: %v", err)
 		}
-		return numericValue(-x), nil
+		return result, nil
 	case *ir.PureCallExpr:
 		if env.ExecBind == nil {
 			return Value{}, syntax.SpanErrorf(e.Span, "%s: pure-builtin calls require an active command dispatcher", e.Name)
@@ -279,6 +267,13 @@ func evalArgs(exprs []ir.Expr, env *Env) ([]Arg, error) {
 func evalArg(expr ir.Expr, env *Env) (Arg, error) {
 	switch e := expr.(type) {
 	case *ir.LiteralExpr:
+		if e.Evaluated {
+			v, err := evalExpr(e, env)
+			if err != nil {
+				return nil, err
+			}
+			return valueToArg(v, e.Span)
+		}
 		if e.Quoted {
 			return QuotedArg{Text: e.Text, Span: e.Span}, nil
 		}

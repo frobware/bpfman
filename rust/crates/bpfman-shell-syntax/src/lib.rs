@@ -19,6 +19,7 @@ mod dump;
 mod duration;
 mod expr;
 mod format;
+mod number;
 mod parse;
 mod spelling;
 mod symbols;
@@ -32,8 +33,8 @@ pub use ast::{
 };
 pub use dump::dump_ast;
 pub use duration::{PositiveDuration, parse_go_duration};
-pub use expr::is_json_number;
 pub use format::{FormatError, format_source};
+pub use number::{canonical_number, decimal_parts, is_json_number};
 pub use parse::{SyntaxError, SyntaxErrorKind, parse};
 pub use symbols::{Symbol, SymbolKind, program_scope, symbols};
 

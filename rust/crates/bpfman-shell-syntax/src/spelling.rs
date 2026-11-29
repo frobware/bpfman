@@ -30,6 +30,7 @@ pub(crate) const fn logical(operator: LogicalOperator) -> &'static str {
 pub(crate) const fn builtin(builtin: PureBuiltin) -> &'static str {
     match builtin {
         PureBuiltin::Jq => "jq",
+        PureBuiltin::Decimal => "decimal",
         PureBuiltin::U32Le => "u32le",
         PureBuiltin::U64Le => "u64le",
         PureBuiltin::Range => "range",

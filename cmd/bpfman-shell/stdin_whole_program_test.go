@@ -133,7 +133,7 @@ func checkDynamicListIndexContract(t *testing.T, run func(*testing.T, string) (s
 		{"(jq '1.0' null)", "43"}, {"(jq '-0.0' null)", "42"},
 		{"(jq '0.1' null)", ""}, {"(jq '1e100' null)", ""}, {"(jq '-1.0' null)", ""},
 		{"100e-2", "43"}, {"0.0001e4", "43"}, {"-0.00e99", "42"},
-		{"1.00000000000000000001", ""}, {"1e-999999999999999999999", ""},
+		{"1.00000000000000000001", ""}, {"1e-4096", ""},
 		{"9223372036854775808.0", ""}, {"18446744073709551616", ""},
 	} {
 		t.Run(fmt.Sprintf("%q", tc.index), func(t *testing.T) {
@@ -184,9 +184,9 @@ func checkNumericComparisonContract(t *testing.T, run func(*testing.T, string) (
 		"(jq '12e+1' null) == 120.0",
 		"-1.01 < -1",
 		"1.01 > 1",
-		"-0e999999999999999999999 == 0",
-		"1e-999999999999999999999 > 0",
-		"-1e-999999999999999999999 < 0",
+		"-0e4096 == 0",
+		"1e-4096 > 0",
+		"-1e-4096 < 0",
 		"1e308 > 9e307",
 		"9007199254740993 > 9007199254740992.0",
 		"'1.0' != '1'",
@@ -253,6 +253,32 @@ func checkQueryOutcomeContract(t *testing.T, run func(*testing.T, string) (strin
 			assert.Equal(t, "cleaned\n", stdout)
 		})
 	}
+
+	t.Run("JSON object ordering", func(t *testing.T) {
+		stdout, stderr, err := run(t, `print (jq tostring '{"b":1,"a":{"d":4,"c":3}}')
+`)
+		require.NoError(t, err, stderr)
+		assert.Equal(t, "{\"a\":{\"c\":3,\"d\":4},\"b\":1}\n", stdout)
+	})
+
+	t.Run("number token limit", func(t *testing.T) {
+		atLimit := "1e" + strings.Repeat("0", 16382)
+		for _, tc := range []struct{ name, expression string }{
+			{"input", "jq . '" + atLimit + "'"},
+			{"result", "jq '" + atLimit + "' null"},
+			{"fromjson result", "jq 'fromjson' ('" + atLimit + "')"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				stdout, stderr, err := run(t, "print ("+tc.expression+")\n")
+				require.NoError(t, err, stderr)
+				assert.Equal(t, "1\n", stdout)
+			})
+		}
+
+		_, stderr, err := run(t, "print (jq . '"+atLimit+"0')\n")
+		require.Error(t, err)
+		assert.Contains(t, stderr, "jq: input contains a number out of range")
+	})
 
 	largeInteger := "1" + strings.Repeat("0", 400) + "1"
 	stdout, stderr, err := run(t, `let result = (jq '. == 1e308' '1e308')
@@ -420,4 +446,72 @@ func TestScriptRun_BpfmanBindSeparatesExitFromLaunchError(t *testing.T) {
 
 	_, _, err = runWholeProgramStdin(t, "let result <- bpfman program list\nassert $result.exit_code == 7\nassert $result.stdout == \"partial\"\nassert $result.stderr == \"rejected\"\n")
 	require.NoError(t, err)
+}
+
+func TestScriptRun_DecimalArithmetic(t *testing.T) {
+	t.Parallel()
+	checkDecimalArithmeticContract(t, runWholeProgramStdin)
+}
+
+func checkDecimalArithmeticContract(t *testing.T, run func(*testing.T, string) (string, string, error)) {
+	t.Helper()
+	t.Run("exact results", func(t *testing.T) {
+		stdout, stderr, err := run(t, "let n = 9007199254740993\nprint (-$n) ($n + 0.0) (0.1 + 0.2) (1 / 8) (-5.5 % 3) (1e-400 * 1e400)\n")
+		require.NoError(t, err, stderr)
+		assert.Equal(t, "-9007199254740993 9007199254740993 0.3 0.125 -2.5 1\n", stdout)
+	})
+	t.Run("word spelling and typed rendering", func(t *testing.T) {
+		stdout, stderr, err := run(t, `let n = 1.00e+2
+print 1.00e+2 $n "${n}"
+let zero = -0.0
+print $zero
+let one = 1.0
+print (u32le $one) (u32le (1.0)) (u32le 0x1)
+print (1.00e+2)
+let parsed = (decimal "4.20e+1")
+print ($parsed + 1)
+assert not-empty 1e-400
+assert not (not-empty -0.000)
+`)
+		require.NoError(t, err, stderr)
+		assert.Equal(t, "1.00e+2 100 100\n0\n01000000 01000000 01000000\n100\n43\n", stdout)
+	})
+	t.Run("negated zero in integer builtins", func(t *testing.T) {
+		stdout, stderr, err := run(t, "print (u32le (- (0.0))) (u64le (- (-0e2)))\nlet xs = range (- (0.0))\nassert not (not-empty $xs)\n")
+		require.NoError(t, err, stderr)
+		assert.Equal(t, "00000000 0000000000000000\n", stdout)
+	})
+	t.Run("numeric bounds", func(t *testing.T) {
+		for _, program := range []string{
+			"let n = 0e4097",
+			"let n = 1e4096 * 10",
+			"let n = 1e-4096 / 10",
+			"let n = " + strings.Repeat("9", 4097),
+		} {
+			_, stderr, err := run(t, program+"\n")
+			require.Error(t, err)
+			assert.Contains(t, stderr, "exceeds the representable range")
+		}
+	})
+	t.Run("explicit conversion", func(t *testing.T) {
+		for _, tc := range []struct{ argument, diagnostic string }{
+			{`" 42"`, "invalid or out-of-range number"},
+			{`"0042"`, "invalid or out-of-range number"},
+			{`(42)`, "expected a string"},
+		} {
+			_, stderr, err := run(t, "print (decimal "+tc.argument+")\n")
+			require.Error(t, err)
+			assert.Contains(t, stderr, tc.diagnostic)
+		}
+	})
+	t.Run("repeating quotient", func(t *testing.T) {
+		_, stderr, err := run(t, "print (1 / 3)\n")
+		require.Error(t, err)
+		assert.Contains(t, stderr, "no exact finite decimal result")
+	})
+	t.Run("dynamic string", func(t *testing.T) {
+		_, stderr, err := run(t, "let xs = (jq . '[\"42\"]')\nprint ($xs[0] + 1)\n")
+		require.Error(t, err)
+		assert.Contains(t, stderr, "not numeric")
+	})
 }

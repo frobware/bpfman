@@ -6,6 +6,7 @@ use crate::ast::{
     BinaryOperator, Expression, ExpressionKind, Identifier, InterpolatedPart, LogicalOperator,
     MatchEntry, MatchPattern, MatchPredicate, MatchesBlock, PureBuiltin, RecordField, ThreadCall,
 };
+use crate::number::{decimal_parts, number_form};
 use crate::parse::{SyntaxError, invalid};
 use crate::token::{Segment, Token, TokenKind, tokenise, tokenise_at};
 
@@ -50,7 +51,7 @@ pub(crate) fn parse_command_args(tokens: &[Token]) -> Result<Vec<Expression>, Sy
                 .take()
                 .ok_or_else(|| invalid(&tokens[0].span, "unexpected end of input"))?;
             let value = parser.group(&open.span)?;
-            args.push(value);
+            args.push(value.evaluated_argument());
         } else if word(token, "[") {
             args.push(parser.list()?);
         } else {
@@ -198,7 +199,7 @@ fn validate_expression_word(token: &Token) -> Result<(), SyntaxError> {
                     format!("invalid numeric literal {text:?}"),
                 ));
             }
-            Some(true) if !text.parse::<f64>().is_ok_and(f64::is_finite) => {
+            Some(_) if decimal_parts(text).is_none() => {
                 return Err(invalid(
                     &token.span,
                     format!("numeric literal {text:?} exceeds the representable range"),
@@ -208,55 +209,6 @@ fn validate_expression_word(token: &Token) -> Result<(), SyntaxError> {
         }
     }
     Ok(())
-}
-
-/// Whether text is exactly one finite JSON number, preserving large integers.
-#[must_use]
-pub fn is_json_number(text: &str) -> bool {
-    number_form(text)
-        .is_some_and(|fractional| !fractional || text.parse::<f64>().is_ok_and(f64::is_finite))
-}
-
-pub(super) fn number_form(text: &str) -> Option<bool> {
-    let bytes = text.as_bytes();
-    let mut i = usize::from(bytes.first() == Some(&b'-'));
-    match bytes.get(i) {
-        Some(b'0') => i += 1,
-        Some(b'1'..=b'9') => {
-            i += 1;
-            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
-                i += 1;
-            }
-        }
-        _ => return None,
-    }
-    let mut fractional = false;
-    if bytes.get(i) == Some(&b'.') {
-        fractional = true;
-        i += 1;
-        let begin = i;
-        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
-            i += 1;
-        }
-        if i == begin {
-            return None;
-        }
-    }
-    if matches!(bytes.get(i), Some(b'e' | b'E')) {
-        fractional = true;
-        i += 1;
-        if matches!(bytes.get(i), Some(b'+' | b'-')) {
-            i += 1;
-        }
-        let begin = i;
-        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
-            i += 1;
-        }
-        if i == begin {
-            return None;
-        }
-    }
-    (i == bytes.len()).then_some(fractional)
 }
 
 fn span(start: &Span, end: &Span) -> Result<Span, SyntaxError> {
@@ -927,8 +879,11 @@ impl Cursor<'_> {
         let Some(token) = self.peek() else {
             return Err(invalid(call, "pure builtin requires another argument"));
         };
-        if word(token, "(") || word(token, "[") {
-            return self.term();
+        if word(token, "(") {
+            return self.term().map(Expression::evaluated_argument);
+        }
+        if word(token, "[") {
+            return self.list();
         }
         if !can_start_arg(token) {
             return Err(invalid(
@@ -936,7 +891,6 @@ impl Cursor<'_> {
                 "unexpected token in pure builtin argument",
             ));
         }
-        validate_expression_word(token)?;
         let token = self
             .take()
             .ok_or_else(|| invalid(&self.tokens[0].span, "unexpected end of input"))?;
@@ -1227,7 +1181,7 @@ mod tests {
                 "{number}"
             );
         }
-        for number in ["+5", "05", "0x10", "1e309", "1.10.3", "1,"] {
+        for number in ["+5", "05", "0x10", "1e4097", "1.10.3", "1,"] {
             let error = parse("expr.bpfman", &format!("let value = {number}"))
                 .err()
                 .unwrap_or_else(|| unreachable!());
@@ -1248,13 +1202,13 @@ mod tests {
             "4026531840",
             "123456789012345678901234567890",
         ] {
-            assert!(super::is_json_number(number), "{number}");
+            assert!(crate::is_json_number(number), "{number}");
         }
         for text in [
-            "NaN", "Inf", "+Inf", "-Inf", "Infinity", "+5", "05", "0x10", "1e309", "1 2", "",
+            "NaN", "Inf", "+Inf", "-Inf", "Infinity", "+5", "05", "0x10", "1e4097", "1 2", "",
             "abc", "1.10.3",
         ] {
-            assert!(!super::is_json_number(text), "{text}");
+            assert!(!crate::is_json_number(text), "{text}");
         }
     }
 

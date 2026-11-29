@@ -79,11 +79,30 @@ impl Identifier {
 pub struct Expression {
     kind: ExpressionKind,
     span: Span,
+    evaluated_literal: bool,
 }
 
 impl Expression {
     pub(crate) fn new(kind: ExpressionKind, span: Span) -> Self {
-        Self { kind, span }
+        Self {
+            kind,
+            span,
+            evaluated_literal: false,
+        }
+    }
+
+    pub(crate) fn evaluated_argument(mut self) -> Self {
+        self.evaluated_literal = matches!(
+            self.kind,
+            ExpressionKind::Word(_) | ExpressionKind::Quoted(_)
+        );
+        self
+    }
+
+    /// Whether a literal argument uses expression rather than command-word semantics.
+    #[must_use]
+    pub fn is_evaluated_literal(&self) -> bool {
+        self.evaluated_literal
     }
 
     /// The expression's typed content.
@@ -140,6 +159,8 @@ pub enum LogicalOperator {
 pub enum PureBuiltin {
     /// jq query over a value.
     Jq,
+    /// Parse text as an exact decimal.
+    Decimal,
     /// Decode little-endian u32.
     U32Le,
     /// Decode little-endian u64.
@@ -168,6 +189,7 @@ impl PureBuiltin {
     pub fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             "jq" => Self::Jq,
+            "decimal" => Self::Decimal,
             "u32le" => Self::U32Le,
             "u64le" => Self::U64Le,
             "range" => Self::Range,
@@ -187,7 +209,8 @@ impl PureBuiltin {
     pub fn arity(self) -> usize {
         match self {
             Self::Jq | Self::Zip | Self::Contains => 2,
-            Self::U32Le
+            Self::Decimal
+            | Self::U32Le
             | Self::U64Le
             | Self::Range
             | Self::PathExists

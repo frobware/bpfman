@@ -9008,12 +9008,26 @@ at a word boundary. The shared stdin contract covers positive exponents,
 adjacent addition, preservation of argv spelling, and argument boundaries
 for nonnumeric words such as `1e+2/file`.
 
+### Exact decimal shell arithmetic
+
+Both evaluators use bounded exact decimals for arithmetic. Division requires
+a terminating quotient, and `decimal` converts text explicitly. A typed
+number renders in canonical decimal notation. Command words retain their text.
+The shared stdin tests cover large-number negation, fractional arithmetic,
+repeating quotients, numeric bounds, dynamic string operands, rendering, and
+whole-value arguments to integer builtins. Go shell race tests and lint,
+the full Rust gate, and both implementations' file and local-image corpora
+passed.
+
 ### Embedded jq number validation
 
 Both shells validate numeric input before evaluating the filter, including
 numbers inside arrays and objects and members overwritten by duplicate keys.
-Valid duplicate keys keep the last value. Integer forms retain arbitrary
-precision. Decimal and exponent forms must fit in a finite binary64 value.
+Valid duplicate keys keep the last value. Numbers must fit the shell limits.
+Decimal and exponent forms also have a finite binary64 range check.
+Rust checks the original numeric tokens and projects jq results from
+canonical decimal text, so an exponent sign inserted by JSON re-encoding
+cannot make a valid token exceed the byte limit.
 A non-finite or out-of-range result fails the whole query, discards earlier
 results, stops the script body, and runs registered defers.
 

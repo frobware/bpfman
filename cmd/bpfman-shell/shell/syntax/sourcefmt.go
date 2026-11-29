@@ -40,11 +40,17 @@ func dumpExprSource(e Expr) string {
 func writeExprSource(b *strings.Builder, e Expr) {
 	switch v := e.(type) {
 	case *LiteralExpr:
+		if v.Evaluated {
+			b.WriteByte('(')
+		}
 		if v.Quoted {
 			writeQuotedLiteralSource(b, v.Text)
-			return
+		} else {
+			b.WriteString(v.Text)
 		}
-		b.WriteString(v.Text)
+		if v.Evaluated {
+			b.WriteByte(')')
+		}
 	case *VarRefExpr:
 		b.WriteByte('$')
 		b.WriteString(v.Name)

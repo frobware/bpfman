@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -377,10 +376,11 @@ func bindDefArg(def *defValue, i int, arg Arg) (Value, error) {
 func parseWordAs(typ, text string, fail func(string) error) (Value, error) {
 	switch typ {
 	case "number":
-		if !syntax.IsJSONNumber(text) {
+		number, ok := syntax.CanonicalNumber(text)
+		if !ok {
 			return Value{}, fail(fmt.Sprintf("%q", text))
 		}
-		return ValueFromAny(json.Number(text)), nil
+		return ValueFromAny(json.Number(number)), nil
 	case "bool":
 		switch text {
 		case "true":
@@ -1139,12 +1139,12 @@ func compareKind(v Value) string {
 // evalCompare performs a strict, type-aware comparison. Equality with
 // null is defined for any present value, including structured values.
 // Otherwise both operands must classify as the same compareKind:
-// number-vs-number compares as floats, string-vs-string as text, bool-vs-bool only
+// number-vs-number compares exact decimals, string-vs-string as text, bool-vs-bool only
 // supports == and != (booleans have no defined ordering). Cross-type
 // comparisons are an error rather than a silent false, matching
 // jq's strict equality and surfacing operator misuse loudly. To
 // compare stringy numeric input (e.g. exec stdout) against a
-// number, coerce explicitly via "$x |> jq tonumber" first.
+// number, convert explicitly with decimal $x.
 func evalCompare(op string, l, r Value, span source.Span) (Value, error) {
 	lk := compareKind(l)
 	rk := compareKind(r)
@@ -1172,7 +1172,7 @@ func evalCompare(op string, l, r Value, span source.Span) (Value, error) {
 		return Value{}, syntax.SpanErrorf(span, "%s: right side is a %s; only scalars (numbers, strings, booleans) can be compared with %s", op, r.Kind(), op)
 	}
 	if lk != rk {
-		return Value{}, syntax.SpanErrorf(span, "binary %s: cannot compare %s to %s; coerce explicitly (e.g. \"$x |> jq tonumber\" for stringy numeric input)", op, lk, rk)
+		return Value{}, syntax.SpanErrorf(span, "binary %s: cannot compare %s to %s; convert explicitly (e.g. \"decimal $x\" for stringy numeric input)", op, lk, rk)
 	}
 	left, err := l.Scalar()
 	if err != nil {
@@ -1221,132 +1221,6 @@ func isArithmeticOpText(op string) bool {
 	return false
 }
 
-type shellNumber struct {
-	text     string
-	integral bool
-	i        *big.Int
-	f        float64
-}
-
-func parseShellNumber(text, side string) (shellNumber, error) {
-	if !syntax.IsJSONNumber(text) {
-		return shellNumber{}, fmt.Errorf("%s operand %q is not numeric", side, text)
-	}
-	n := shellNumber{text: text, integral: syntax.IsIntegralJSONNumber(text)}
-	if n.integral {
-		i, ok := new(big.Int).SetString(text, 10)
-		if !ok {
-			return shellNumber{}, fmt.Errorf("%s operand %q is not numeric", side, text)
-		}
-
-		n.i = i
-		return n, nil
-	}
-	f, err := json.Number(text).Float64()
-	if err != nil || math.IsInf(f, 0) || math.IsNaN(f) {
-		return shellNumber{}, fmt.Errorf("%s operand %q exceeds the representable range", side, text)
-	}
-
-	n.f = f
-	return n, nil
-}
-
-func (n shellNumber) float64(side string) (float64, error) {
-	if !n.integral {
-		return n.f, nil
-	}
-	f, _ := new(big.Float).SetInt(n.i).Float64()
-	if math.IsInf(f, 0) || math.IsNaN(f) {
-		return 0, fmt.Errorf("%s operand %q exceeds the representable range", side, n.text)
-	}
-	return f, nil
-}
-
-func numericValueFromInt(i *big.Int) Value {
-	return Value{v: json.Number(i.String()), kind: semantics.OriginScalar}
-}
-
-// evalArithmetic performs exact integer arithmetic for integral
-// operands where the operator can stay integral (+, -, *, %).
-// Division and any mixed/fractional operation promote to finite
-// float64. Division and modulo by zero are runtime errors.
-func evalArithmetic(op, left, right string) (Value, error) {
-	a, err := parseShellNumber(left, "left")
-	if err != nil {
-		return Value{}, fmt.Errorf("arithmetic %s: %w", op, err)
-	}
-
-	b, err := parseShellNumber(right, "right")
-	if err != nil {
-		return Value{}, fmt.Errorf("arithmetic %s: %w", op, err)
-	}
-
-	if a.integral && b.integral && op != "/" {
-		if op == "%" && b.i.Sign() == 0 {
-			return Value{}, fmt.Errorf("division by zero")
-		}
-		r := new(big.Int)
-		switch op {
-		case "+":
-			r.Add(a.i, b.i)
-		case "-":
-			r.Sub(a.i, b.i)
-		case "*":
-			r.Mul(a.i, b.i)
-		case "%":
-			r.Rem(a.i, b.i)
-		default:
-			return Value{}, fmt.Errorf("unknown arithmetic operator %q", op)
-		}
-		return numericValueFromInt(r), nil
-	}
-	af, err := a.float64("left")
-	if err != nil {
-		return Value{}, fmt.Errorf("arithmetic %s: %w", op, err)
-	}
-
-	bf, err := b.float64("right")
-	if err != nil {
-		return Value{}, fmt.Errorf("arithmetic %s: %w", op, err)
-	}
-
-	var r float64
-	switch op {
-	case "+":
-		r = af + bf
-	case "-":
-		r = af - bf
-	case "*":
-		r = af * bf
-	case "/":
-		if bf == 0 {
-			return Value{}, fmt.Errorf("division by zero")
-		}
-		r = af / bf
-	case "%":
-		if bf == 0 {
-			return Value{}, fmt.Errorf("division by zero")
-		}
-		r = math.Mod(af, bf)
-	default:
-		return Value{}, fmt.Errorf("unknown arithmetic operator %q", op)
-	}
-	if math.IsInf(r, 0) || math.IsNaN(r) {
-		return Value{}, fmt.Errorf("arithmetic %s: result exceeds the representable range", op)
-	}
-	return numericValue(r), nil
-}
-
-// numericValue wraps a float64 result as a Value whose raw
-// representation is a json.Number. That matches how jq-produced
-// numbers land in the session and keeps Value.Scalar() on a common
-// rendering path: integer-valued results print without a trailing
-// ".0".
-func numericValue(x float64) Value {
-	text := strconv.FormatFloat(x, 'f', -1, 64)
-	return Value{v: json.Number(text), kind: semantics.OriginScalar}
-}
-
 func literalValueParts(text string, quoted bool) (Value, error) {
 	if quoted {
 		return StringValue(text), nil
@@ -1359,12 +1233,12 @@ func literalValueParts(text string, quoted bool) (Value, error) {
 	case "null":
 		return NullValue(), nil
 	}
-	if syntax.IsJSONNumber(text) {
-		return Value{v: json.Number(text), kind: semantics.OriginScalar}, nil
+	if number, ok := syntax.CanonicalNumber(text); ok {
+		return Value{v: json.Number(number), kind: semantics.OriginScalar}, nil
 	}
 	if looksNumeric(text) {
 		// Two distinguishable failures deserve different advice:
-		// valid JSON grammar that overflows float64 (1e309) cannot
+		// valid JSON grammar outside the shell number limits cannot
 		// be fixed by quoting, while a malformed spelling (5s,
 		// 2024-01-01) is usually an intended string.
 		if json.Valid([]byte(text)) {
@@ -1408,11 +1282,11 @@ func evalNotEmpty(operand Value, span source.Span) (Value, error) {
 	case map[string]any:
 		return BoolValue(len(x) > 0), nil
 	case json.Number:
-		f, ferr := x.Float64()
-		if ferr != nil {
-			return Value{}, syntax.SpanErrorf(span, "not-empty: %v", ferr)
+		coefficient, _, ok := syntax.DecimalParts(x.String())
+		if !ok {
+			return Value{}, syntax.SpanErrorf(span, "not-empty: number exceeds the representable range")
 		}
-		return BoolValue(f != 0), nil
+		return BoolValue(coefficient != "0"), nil
 	case float64:
 		return BoolValue(x != 0), nil
 	case bool:

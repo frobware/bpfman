@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use bpfman_shell_syntax::{
-    Command, Expression, ExpressionKind, ParameterType, PureBuiltin, is_json_number,
-    parse_go_duration,
+    Command, Expression, ExpressionKind, ParameterType, PureBuiltin, canonical_number,
+    is_json_number, parse_go_duration,
 };
 
 mod job;
@@ -23,6 +23,9 @@ pub fn parameter_literal_issue(
     annotation: ParameterType,
     argument: &Expression,
 ) -> Option<String> {
+    if argument.is_evaluated_literal() {
+        return None;
+    }
     let (text, quoted) = match argument.kind() {
         ExpressionKind::Word(text) => (text.as_str(), false),
         ExpressionKind::Quoted(text) => (text.as_str(), true),
@@ -109,9 +112,21 @@ pub fn pure_literal_issue(builtin: PureBuiltin, argument: &Expression) -> Option
         _ => return None,
     };
     let text = match argument.kind() {
+        ExpressionKind::Word(text) if argument.is_evaluated_literal() => {
+            canonical_number(text).unwrap_or_else(|| text.clone())
+        }
         ExpressionKind::Word(text) | ExpressionKind::Quoted(text) => text.clone(),
         ExpressionKind::Negate(inner) => match inner.kind() {
-            ExpressionKind::Word(text) | ExpressionKind::Quoted(text) => format!("-{text}"),
+            ExpressionKind::Word(text) => {
+                let number = canonical_number(text)?;
+                if number == "0" {
+                    number
+                } else if let Some(positive) = number.strip_prefix('-') {
+                    positive.to_owned()
+                } else {
+                    format!("-{number}")
+                }
+            }
             _ => return None,
         },
         _ => return None,
@@ -479,7 +494,9 @@ pub fn kind_shape(kind: OriginKind) -> Shape {
 pub fn pure_shape(builtin: PureBuiltin) -> Shape {
     match builtin {
         PureBuiltin::Jq => Shape::unknown(),
-        PureBuiltin::U32Le | PureBuiltin::U64Le => kind_shape(OriginKind::Scalar),
+        PureBuiltin::Decimal | PureBuiltin::U32Le | PureBuiltin::U64Le => {
+            kind_shape(OriginKind::Scalar)
+        }
         PureBuiltin::Range => Shape::list(kind_shape(OriginKind::Scalar)),
         PureBuiltin::Zip => Shape::list(Shape::unknown()),
         PureBuiltin::PathExists

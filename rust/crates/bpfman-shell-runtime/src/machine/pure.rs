@@ -57,6 +57,17 @@ pub(super) fn evaluate(
                 _ => return Err("expected a presence predicate".to_owned()),
             }))
         }
+        (B::Decimal, [arg]) => {
+            let text = match arg {
+                Argument::Word(text)
+                | Argument::Quoted(text)
+                | Argument::Value(Value::String(text)) => text,
+                _ => return Err("decimal: expected a string".to_owned()),
+            };
+            Number::new(text.clone())
+                .map(Value::Number)
+                .ok_or_else(|| format!("decimal: invalid or out-of-range number {text:?}"))
+        }
         (B::Contains, [haystack, needle]) => {
             Ok(Value::Bool(text(haystack)?.contains(&text(needle)?)))
         }

@@ -10,7 +10,7 @@ pub(super) fn evaluate(op: Op, left: Value, right: Value) -> Result<Value, Strin
     let equality = match op {
         Equal | NotEqual => true,
         Less | LessEqual | Greater | GreaterEqual => false,
-        _ => return arithmetic(op, left, right),
+        _ => return super::decimal::arithmetic(op, left, right),
     };
     let order = match (&left, &right) {
         (Value::Absent, _) | (_, Value::Absent) => {
@@ -31,7 +31,7 @@ pub(super) fn evaluate(op: Op, left: Value, right: Value) -> Result<Value, Strin
         }
         _ => {
             return Err(format!(
-                "binary {op}: cannot compare {} to {}; coerce explicitly (e.g. \"$x |> jq tonumber\" for stringy numeric input)",
+                "binary {op}: cannot compare {} to {}; convert explicitly (e.g. \"decimal $x\" for stringy numeric input)",
                 kind(&left),
                 kind(&right)
             ));
@@ -115,62 +115,6 @@ fn kind(value: &Value) -> &'static str {
     }
 }
 
-fn arithmetic(op: Op, left: Value, right: Value) -> Result<Value, String> {
-    use Op::{Add, Divide, Multiply, Remainder, Subtract};
-    let number = |value: Value, side| match value {
-        Value::Number(number) => Ok(number),
-        Value::String(text) => Number::new(text)
-            .ok_or_else(|| format!("arithmetic {op}: {side} operand is not numeric")),
-        _ => Err(format!("arithmetic {op}: {side} operand is not numeric")),
-    };
-    let left = number(left, "left")?;
-    let right = number(right, "right")?;
-    let text = if let (Some(a), Some(b), false) = (integer(&left), integer(&right), op == Divide) {
-        let result = match op {
-            Add => a + b,
-            Subtract => a - b,
-            Multiply => a * b,
-            Remainder if b == BigInt::ZERO => return Err("division by zero".to_owned()),
-            Remainder => a % b,
-            _ => return Err("expected arithmetic operator".to_owned()),
-        };
-        result.to_string()
-    } else {
-        let a = float(&left)?;
-        let b = float(&right)?;
-        let result = match op {
-            Add => a + b,
-            Subtract => a - b,
-            Multiply => a * b,
-            Divide | Remainder if b == 0.0 => return Err("division by zero".to_owned()),
-            Divide => a / b,
-            Remainder => a % b,
-            _ => return Err("expected arithmetic operator".to_owned()),
-        };
-        if !result.is_finite() {
-            return Err(format!(
-                "arithmetic {op}: result exceeds the representable range"
-            ));
-        }
-        result.to_string()
-    };
-    Number::new(text)
-        .map(Value::Number)
-        .ok_or_else(|| "invalid arithmetic result".to_owned())
-}
-
-fn integer(number: &Number) -> Option<BigInt> {
-    number.as_str().parse().ok()
-}
-
-fn float(number: &Number) -> Result<f64, String> {
-    let text = number.as_str();
-    text.parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite())
-        .ok_or_else(|| format!("number {text:?} exceeds the representable range"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Number, Op, Value, evaluate};
@@ -180,7 +124,7 @@ mod tests {
     }
 
     #[test]
-    fn integral_arithmetic_is_exact_and_mixed_arithmetic_promotes() {
+    fn arithmetic_is_exact() {
         assert_eq!(
             evaluate(
                 Op::Add,

@@ -10,7 +10,7 @@ import (
 func lowerIRExpr(expr syntax.Expr) ir.Expr {
 	switch e := expr.(type) {
 	case *syntax.LiteralExpr:
-		return &ir.LiteralExpr{Text: e.Text, Quoted: e.Quoted, Span: e.Span}
+		return &ir.LiteralExpr{Text: e.Text, Quoted: e.Quoted, Evaluated: e.Evaluated, Span: e.Span}
 	case *syntax.VarRefExpr:
 		return &ir.VarRefExpr{Name: e.Name, Path: e.Path, Span: e.Span}
 	case *syntax.AdapterExpr:

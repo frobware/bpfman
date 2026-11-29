@@ -21,6 +21,7 @@ func init() {
 	// phase needs to know their arity even when it is exercised
 	// in isolation from the shell runtime package.
 	registerPureBuiltin("jq", 2)
+	registerPureBuiltin("decimal", 1)
 	registerPureBuiltin("u32le", 1)
 	registerPureBuiltin("u64le", 1)
 	registerPureBuiltin("range", 1)

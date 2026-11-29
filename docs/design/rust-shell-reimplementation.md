@@ -213,7 +213,7 @@ The runtime now has a first SANS-I/O execution slice for straight-line
 commands, expression output, basic values, conditional branches, command
 binds, and program-scope defers. The driver supplies command and output
 observations through consuming, type-specific continuations. Numbers retain
-their exact text and the interpreter shares syntax's pure JSON-number
+their exact values and the interpreter shares syntax's pure JSON-number
 classifier. Unit tests drive the machine without processes or a clock and
 check LIFO capture and guard-failure cleanup. Ordinary and collecting loops
 now execute through the same iterator state, with lexical frame unwinding,
@@ -228,10 +228,11 @@ imports, supports checked and explicitly unchecked lowering, and drives
 the output, subprocess, and clock effects. The interpreter evaluates nested
 paths, interpolation, unary
 predicates, short-circuit operations, and compatible scalar comparisons.
-Numeric comparisons use exact decimal values. String comparisons use lexical
-order. Integral addition, subtraction, multiplication, and remainder are
-exact. Division and mixed arithmetic use finite floating point,
-as in Go. The interpreter alone admits the pure arithmetic closure
+Both interpreters use bounded exact decimals for shell numbers. Division
+requires a finite decimal result, arithmetic requires numeric operands,
+and `decimal` parses text explicitly. Numeric comparisons use exact
+decimal values, and string comparisons use lexical order. The Rust
+interpreter alone admits the pure arithmetic closure
 `num-bigint` 0.4.6, `num-integer` 0.1.47, and `num-traits` 0.2.19, all
 MIT or Apache-2.0. Deterministic expression builtins now cover range, zip,
 little-endian conversion, containment, and presence predicates. Structural

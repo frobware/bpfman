@@ -1034,7 +1034,7 @@ func (c *checker) checkDefLiteralArgs(head string, args []syntax.Expr, paramOffs
 			continue
 		}
 		lit, ok := arg.(*syntax.LiteralExpr)
-		if !ok {
+		if !ok || lit.Evaluated {
 			continue
 		}
 		if lit.Quoted {

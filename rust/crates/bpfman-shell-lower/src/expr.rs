@@ -84,9 +84,17 @@ pub(super) fn lower_expression(value: &syntax::Expression) -> Expression {
             right: Box::new(lower_expression(right)),
         },
     };
-    ir::Located {
+    let expression = ir::Located {
         node,
         span: value.span().clone(),
+    };
+    if value.is_evaluated_literal() {
+        ir::Located {
+            node: ExpressionKind::EvaluatedLiteral(Box::new(expression)),
+            span: value.span().clone(),
+        }
+    } else {
+        expression
     }
 }
 
@@ -156,6 +164,7 @@ fn lower_builtin(builtin: syntax::PureBuiltin) -> ir::PureBuiltin {
 
     match builtin {
         B::Jq => ir::PureBuiltin::Jq,
+        B::Decimal => ir::PureBuiltin::Decimal,
         B::U32Le => ir::PureBuiltin::U32Le,
         B::U64Le => ir::PureBuiltin::U64Le,
         B::Range => ir::PureBuiltin::Range,

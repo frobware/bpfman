@@ -5,7 +5,7 @@ use std::fmt;
 
 use bpfman_shell_source::{Position, SourceName, SourceText, Span};
 
-use crate::expr::number_form;
+use crate::number::number_form;
 
 /// A variable name and optional field/index path.
 #[derive(Clone, Debug, Eq, PartialEq)]

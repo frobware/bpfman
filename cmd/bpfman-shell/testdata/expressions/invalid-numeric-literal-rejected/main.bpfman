@@ -1,2 +1,2 @@
-let bad = 1e309
+let bad = 1e4097
 print not-reached

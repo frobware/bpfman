@@ -95,7 +95,7 @@ func TestEvalExpr_Literal_Classification(t *testing.T) {
 func TestEvalExpr_Literal_InvalidNumericLookingFormsRejected(t *testing.T) {
 	t.Parallel()
 
-	for _, text := range []string{"007", "0xff", "1e309"} {
+	for _, text := range []string{"007", "0xff", "1e4097"} {
 		t.Run(text, func(t *testing.T) {
 			t.Parallel()
 			_, err := evalLoweredExpr(&syntax.LiteralExpr{Text: text}, evalEnv(NewSession()))
@@ -1449,7 +1449,7 @@ func TestExecSource_CommandArg_ParenExprArithmetic(t *testing.T) {
 	t.Parallel()
 
 	s := NewSession()
-	s.Set("x", StringValue("5"))
+	s.Set("x", ValueFromAny(json.Number("5")))
 	var captured string
 	env := &Env{
 		Session: s,
@@ -1646,10 +1646,10 @@ func TestEvalExpr_Arithmetic_AllOps(t *testing.T) {
 		{"*", "4", "3", "12"},
 		{"/", "10", "4", "2.5"},
 		{"%", "7", "3", "1"},
-		// float operands keep their precision.
+		// Fractional operands stay exact.
 		{"+", "1.5", "2.25", "3.75"},
 		{"*", "2.0", "3.0", "6"},
-		// mixed (int + float) still lands on float semantics.
+		// Mixed spellings use the same arithmetic rules.
 		{"/", "5", "2", "2.5"},
 		{"%", "7.5", "2.0", "1.5"},
 	}
@@ -1921,7 +1921,7 @@ func TestEvalExpr_InterpString_EndToEnd(t *testing.T) {
 		},
 		{
 			name:  "arithmetic inside interpolation",
-			setup: func(s *Session) { s.Set("n", StringValue("30")) },
+			setup: func(s *Session) { s.Set("n", ValueFromAny(json.Number("30"))) },
 			input: `let x = "${$n * 2}s"`,
 			want:  "60s",
 		},

@@ -8,6 +8,7 @@ import (
 
 	"github.com/bpfman/bpfman/cmd/bpfman-shell/shell/ir"
 	"github.com/bpfman/bpfman/cmd/bpfman-shell/shell/source"
+	"github.com/bpfman/bpfman/cmd/bpfman-shell/shell/syntax"
 )
 
 // MatchesResult is the shell-owned outcome of evaluating a
@@ -333,8 +334,8 @@ func isMatchesEmpty(v Value) bool {
 	case map[string]any:
 		return len(x) == 0
 	case json.Number:
-		f, err := x.Float64()
-		return err == nil && f == 0
+		coefficient, _, ok := syntax.DecimalParts(x.String())
+		return ok && coefficient == "0"
 	case float64:
 		return x == 0
 	case bool:

@@ -60,7 +60,7 @@ func init() {
 // The filter is a scalar (Word/Quoted/ScalarValue); the value may
 // be scalar or structured. Multiple jq results are collected into
 // a list Value; zero results yield a nil Value; a single result is
-// returned directly. Integer outputs from gojq are normalised to
+// returned directly. Numeric outputs from gojq are normalised to
 // json.Number so downstream Scalar() and path access treat them
 // like any other numeric value in the pipeline. Bool results get
 // OriginBool so AsBool works on them for assertions.
@@ -93,7 +93,11 @@ func HandleJQ(c driver.Ctx) (runtime.Value, error) {
 	}
 
 	if number, ok := jqNumericLiteral(query); ok {
-		return wrapJQResult(number), nil
+		result, err := normaliseJQValue(number)
+		if err != nil {
+			return runtime.Value{}, err
+		}
+		return wrapJQResult(result), nil
 	}
 
 	query.FuncDefs = append(slices.Clone(jqHaltDefinitions), query.FuncDefs...)
@@ -110,9 +114,9 @@ func HandleJQ(c driver.Ctx) (runtime.Value, error) {
 		if iterErr, ok := v.(error); ok {
 			return runtime.Value{}, fmt.Errorf("jq: %w", iterErr)
 		}
-		result := normaliseJQValue(v)
-		if !hasFiniteJQNumbers(result) {
-			return runtime.Value{}, errors.New("jq: JSON output contains a non-finite number or a number out of range")
+		result, err := normaliseJQValue(v)
+		if err != nil {
+			return runtime.Value{}, err
 		}
 		results = append(results, result)
 	}
@@ -137,7 +141,7 @@ func jqNumericLiteral(query *gojq.Query) (json.Number, bool) {
 			query = query.Term.Query
 		case gojq.TermTypeNumber, gojq.TermTypeUnary:
 			text := query.Term.String()
-			return json.Number(text), !syntax.IsIntegralJSONNumber(text) && syntax.IsJSONNumber(text)
+			return json.Number(text), !syntax.IsIntegralJSONNumber(text) && json.Valid([]byte(text))
 		default:
 			return "", false
 		}
@@ -145,13 +149,16 @@ func jqNumericLiteral(query *gojq.Query) (json.Number, bool) {
 	return "", false
 }
 
-// Integers retain arbitrary precision. Decimal and exponent forms must fit
+// Integers must fit the shell limits. Decimal and exponent forms must also fit
 // in a finite float64, including inside arrays and objects.
 func hasFiniteJQNumbers(value any) bool {
 	switch v := value.(type) {
 	case float64:
 		return !math.IsNaN(v) && !math.IsInf(v, 0)
 	case json.Number:
+		if !syntax.IsJSONNumber(v.String()) {
+			return false
+		}
 		if strings.ContainsAny(v.String(), ".eE") {
 			_, err := v.Float64()
 			return err == nil
@@ -265,34 +272,50 @@ func decodeJQScalar(text string) (any, error) {
 	return v, nil
 }
 
-// normaliseJQValue walks a jq output and converts Go-native
-// integer types to json.Number so the result lines up with the
-// rest of the pipeline, which carries numbers as json.Number
-// throughout. float64 is left alone; nested maps and slices are
-// rewritten recursively.
-func normaliseJQValue(x any) any {
+// normaliseJQValue converts engine results into the shell's JSON value domain.
+func normaliseJQValue(x any) (any, error) {
 	switch v := x.(type) {
 	case int:
-		return json.Number(strconv.Itoa(v))
+		return canonicalJQNumber(strconv.Itoa(v))
 	case int64:
-		return json.Number(strconv.FormatInt(v, 10))
+		return canonicalJQNumber(strconv.FormatInt(v, 10))
 	case *big.Int:
-		return json.Number(v.String())
+		return canonicalJQNumber(v.String())
+	case float64:
+		return canonicalJQNumber(strconv.FormatFloat(v, 'f', -1, 64))
+	case json.Number:
+		return canonicalJQNumber(v.String())
 	case []any:
 		out := make([]any, len(v))
-		for i, e := range v {
-			out[i] = normaliseJQValue(e)
+		for i, item := range v {
+			normalised, err := normaliseJQValue(item)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = normalised
 		}
-		return out
+		return out, nil
 	case map[string]any:
 		out := make(map[string]any, len(v))
-		for k, e := range v {
-			out[k] = normaliseJQValue(e)
+		for key, item := range v {
+			normalised, err := normaliseJQValue(item)
+			if err != nil {
+				return nil, err
+			}
+			out[key] = normalised
 		}
-		return out
+		return out, nil
 	default:
-		return v
+		return v, nil
 	}
+}
+
+func canonicalJQNumber(text string) (json.Number, error) {
+	number, ok := syntax.CanonicalNumber(text)
+	if !ok || !hasFiniteJQNumbers(json.Number(text)) {
+		return "", errors.New("jq: JSON output contains a non-finite number or a number out of range")
+	}
+	return json.Number(number), nil
 }
 
 // wrapJQResult turns a single jq output into a runtime.Value,

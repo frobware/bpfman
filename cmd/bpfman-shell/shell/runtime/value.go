@@ -163,7 +163,40 @@ func ValueFromJSON(b []byte) (Value, error) {
 	if v == nil {
 		return NullValue(), nil
 	}
-	return Value{v: v}, nil
+	tokens := json.NewDecoder(bytes.NewReader(b))
+	tokens.UseNumber()
+	for {
+		token, err := tokens.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return Value{}, fmt.Errorf("decode JSON: %w", err)
+		}
+		if number, ok := token.(json.Number); ok && !syntax.IsJSONNumber(number.String()) {
+			return Value{}, fmt.Errorf("decode JSON: number exceeds the representable range")
+		}
+	}
+	return Value{v: canonicalJSONNumbers(v)}, nil
+}
+
+// canonicalJSONNumbers receives a newly decoded tree with validated numbers.
+func canonicalJSONNumbers(value any) any {
+	switch v := value.(type) {
+	case json.Number:
+		if text, ok := syntax.CanonicalNumber(v.String()); ok {
+			return json.Number(text)
+		}
+	case []any:
+		for i, item := range v {
+			v[i] = canonicalJSONNumbers(item)
+		}
+	case map[string]any:
+		for key, item := range v {
+			v[key] = canonicalJSONNumbers(item)
+		}
+	}
+	return value
 }
 
 // ValueFromStruct converts a struct to a Value via JSON round-trip,
@@ -416,7 +449,11 @@ func (v Value) Scalar() (string, error) {
 	case string:
 		return x, nil
 	case json.Number:
-		return x.String(), nil
+		text, ok := syntax.CanonicalNumber(x.String())
+		if !ok {
+			return "", fmt.Errorf("number exceeds the representable range")
+		}
+		return text, nil
 	case float64:
 		return strconv.FormatFloat(x, 'f', -1, 64), nil
 	case bool:

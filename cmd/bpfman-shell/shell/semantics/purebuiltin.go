@@ -107,6 +107,7 @@ var pureBuiltinRegistry = func() map[string]pureBuiltin {
 			Arity:       2,
 			ReturnShape: Shape{Sealed: false, Kind: OriginUnknown},
 		},
+		"decimal": {Name: "decimal", Arity: 1, ReturnShape: KindShape(OriginScalar)},
 		"u32le": {
 			Name:            "u32le",
 			Arity:           1,
@@ -211,13 +212,28 @@ func PureBuiltinLiteralIssue(call *syntax.PureCallExpr) (source.Span, string, bo
 func pureLiteralText(e syntax.Expr) (string, bool) {
 	switch v := e.(type) {
 	case *syntax.LiteralExpr:
+		if v.Evaluated && !v.Quoted {
+			if number, ok := syntax.CanonicalNumber(v.Text); ok {
+				return number, true
+			}
+		}
 		return v.Text, true
 	case *syntax.NegateExpr:
 		lit, ok := v.Operand.(*syntax.LiteralExpr)
+		if !ok || lit.Quoted {
+			return "", false
+		}
+		number, ok := syntax.CanonicalNumber(lit.Text)
 		if !ok {
 			return "", false
 		}
-		return "-" + lit.Text, true
+		if number == "0" {
+			return number, true
+		}
+		if positive, negative := strings.CutPrefix(number, "-"); negative {
+			return positive, true
+		}
+		return "-" + number, true
 	default:
 		return "", false
 	}

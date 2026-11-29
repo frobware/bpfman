@@ -1,15 +1,16 @@
 //! Embedded jq evaluation at the shell's effect boundary.
 
 use bpfman_shell_runtime::{QueryInput, QueryRequest, Value};
-use bpfman_shell_syntax::is_json_number;
+use bpfman_shell_syntax::canonical_number;
 use jaq_core::{
     Compiler, Ctx, Cv, Error, Exn, RunPtr, ValXs, Vars, data,
     load::{Arena, File, Loader},
     native::{Filter, bome, run as native, v},
 };
-use jaq_json::{Val, read};
+use jaq_json::{Rc, Val, read};
 use jaq_std::ValT;
 use serde_json::Value as Json;
+use std::ops::Range;
 
 use super::{bpfman::project, files::to_json};
 
@@ -56,16 +57,18 @@ pub(super) fn run(request: QueryRequest) -> Result<Vec<Value>, String> {
 
     let input = match request.input {
         QueryInput::JsonText(text) => {
-            let value = serde_json::from_str(&text)
+            // Validate strict JSON while retaining the original numeric tokens for jaq.
+            serde_json::from_str::<Json>(&text)
                 .map_err(|error| format!("jq: input is not valid JSON: {error}"))?;
-            if !has_finite_number_tokens(&text) {
-                return Err("jq: input contains a number out of range".to_owned());
-            }
-            value
+            text
         }
-        QueryInput::Value(value) => to_json(&value)?,
+        QueryInput::Value(value) => to_json(&value)?.to_string(),
     };
-    let input = json_to_jaq(&input).map_err(|error| format!("jq: input: {error}"))?;
+    if !number_tokens(&input).all(|span| checked_number(&input[span]).is_some()) {
+        return Err("jq: input contains a number out of range".to_owned());
+    }
+    let input =
+        read_ordered_json(input.as_bytes()).map_err(|error| format!("jq: input: {error}"))?;
 
     let context = Ctx::<Data>::new(&filter.lut, Vars::new([]));
     filter
@@ -79,57 +82,98 @@ pub(super) fn run(request: QueryRequest) -> Result<Vec<Value>, String> {
                     Err(_) => "jq: unexpected filter control flow".to_owned(),
                 },
             })?;
-            project(jaq_to_json(&value)?).map_err(|error| format!("jq: JSON output: {error}"))
+            project(jaq_to_shell_json(&value)?).map_err(|error| format!("jq: JSON output: {error}"))
         })
         .collect()
 }
 
 // Scan syntactically valid JSON so overwritten object members are checked too.
-fn has_finite_number_tokens(text: &str) -> bool {
+fn number_tokens(text: &str) -> impl Iterator<Item = Range<usize>> {
     let mut chars = text.char_indices().peekable();
-    while let Some((start, ch)) = chars.next() {
-        match ch {
-            '"' => {
-                while let Some((_, ch)) = chars.next() {
-                    match ch {
-                        '"' => break,
-                        '\\' => {
-                            chars.next();
+    std::iter::from_fn(move || {
+        while let Some((start, ch)) = chars.next() {
+            match ch {
+                '"' => {
+                    while let Some((_, ch)) = chars.next() {
+                        match ch {
+                            '"' => break,
+                            '\\' => {
+                                chars.next();
+                            }
+                            _ => {}
                         }
-                        _ => {}
                     }
                 }
-            }
-            '-' | '0'..='9' => {
-                while chars
-                    .peek()
-                    .is_some_and(|&(_, ch)| matches!(ch, '0'..='9' | '.' | 'e' | 'E' | '+' | '-'))
-                {
-                    chars.next();
+                '-' | '0'..='9' => {
+                    while chars.peek().is_some_and(|&(_, ch)| {
+                        matches!(ch, '0'..='9' | '.' | 'e' | 'E' | '+' | '-')
+                    }) {
+                        chars.next();
+                    }
+                    let end = chars.peek().map_or(text.len(), |&(index, _)| index);
+                    return Some(start..end);
                 }
-                let end = chars.peek().map_or(text.len(), |&(index, _)| index);
-                if !is_json_number(&text[start..end]) {
-                    return false;
-                }
+                _ => {}
             }
-            _ => {}
         }
+        None
+    })
+}
+
+fn checked_number(text: &str) -> Option<String> {
+    if text.contains(['.', 'e', 'E']) && !text.parse::<f64>().is_ok_and(f64::is_finite) {
+        return None;
     }
-    true
+    canonical_number(text)
 }
 
 fn parse_json(text: &[u8]) -> Result<Val, String> {
-    let value: Json = serde_json::from_slice(text).map_err(|error| error.to_string())?;
-    json_to_jaq(&value)
+    serde_json::from_slice::<Json>(text).map_err(|error| error.to_string())?;
+    read_ordered_json(text).map_err(|error| error.to_string())
 }
 
-fn json_to_jaq(value: &Json) -> Result<Val, String> {
-    let text = serde_json::to_vec(value).map_err(|error| error.to_string())?;
-    read::parse_single(&text).map_err(|error| error.to_string())
+fn read_ordered_json(text: &[u8]) -> Result<Val, read::Error> {
+    let mut value = read::parse_single(text)?;
+    sort_object_keys(&mut value);
+    Ok(value)
+}
+
+// Keep object order deterministic when reading directly into jaq.
+fn sort_object_keys(value: &mut Val) {
+    match value {
+        Val::Arr(items) => Rc::make_mut(items).iter_mut().for_each(sort_object_keys),
+        Val::Obj(fields) => {
+            let fields = Rc::make_mut(fields);
+            fields.sort_keys();
+            fields.values_mut().for_each(sort_object_keys);
+        }
+        _ => {}
+    }
 }
 
 fn jaq_to_json(value: &Val) -> Result<Json, String> {
-    serde_json::from_str(&value.to_string()).map_err(|error| format!("jq: JSON output: {error}"))
+    let text = value.to_string();
+    let json = serde_json::from_str(&text).map_err(|error| format!("jq: JSON output: {error}"))?;
+    if !number_tokens(&text).all(|span| checked_number(&text[span]).is_some()) {
+        return Err("jq: JSON output contains a number out of range".to_owned());
+    }
+    Ok(json)
+}
+
+// Check the engine spelling before serde can rewrite it and before projection.
+fn jaq_to_shell_json(value: &Val) -> Result<Json, String> {
+    let text = value.to_string();
+    let mut normalized = String::with_capacity(text.len());
+    let mut end = 0;
+    for span in number_tokens(&text) {
+        let number = checked_number(&text[span.clone()])
+            .ok_or("jq: JSON output contains a number out of range")?;
+        normalized.push_str(&text[end..span.start]);
+        normalized.push_str(&number);
+        end = span.end;
+    }
+    normalized.push_str(&text[end..]);
+    serde_json::from_str(&normalized).map_err(|error| format!("jq: JSON output: {error}"))
 }
 
 fn from_json(cv: Cv<'_, Data>) -> ValXs<'_, Val> {

@@ -8,6 +8,7 @@ use crate::{Argument, Number, Value};
 mod assertions;
 mod calls;
 mod compare;
+mod decimal;
 mod loops;
 mod matches;
 mod observations;
@@ -1102,6 +1103,7 @@ impl<'a> Machine<'a> {
                     }
                 },
             },
+            ir::ExpressionKind::EvaluatedLiteral(value) => self.eval(value)?,
             ir::ExpressionKind::Quoted(text) => Value::String(text.clone()),
             ir::ExpressionKind::Variable(variable) => self.lookup(variable, false)?,
             ir::ExpressionKind::Binary {
@@ -1309,10 +1311,7 @@ fn is_empty(value: &Value) -> bool {
     match value {
         Value::Absent | Value::Null | Value::Bool(false) => true,
         Value::String(text) => text.is_empty(),
-        Value::Number(number) => number
-            .as_str()
-            .parse::<f64>()
-            .is_ok_and(|value| value == 0.0),
+        Value::Number(number) => number.as_str() == "0",
         Value::List(values) => values.is_empty(),
         Value::Record(fields) | Value::BpfmanRecord { fields, .. } => fields.is_empty(),
         _ => false,

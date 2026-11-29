@@ -23,6 +23,9 @@ type LiteralExpr struct {
 	// string, which the dumper and argument resolution preserve.
 	Quoted bool
 
+	// Evaluated marks a parenthesised literal used as an argument.
+	Evaluated bool
+
 	source.Span
 }
 

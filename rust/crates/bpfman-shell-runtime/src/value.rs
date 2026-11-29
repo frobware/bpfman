@@ -5,17 +5,17 @@ use std::{
     num::{NonZeroU32, NonZeroU64},
 };
 
-use bpfman_shell_syntax::is_json_number;
+use bpfman_shell_syntax::canonical_number;
 
-/// A validated JSON number that retains its exact spelling and precision.
+/// A bounded exact decimal in canonical notation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Number(String);
 
 impl Number {
-    /// Accept one finite JSON number, including arbitrarily large integers.
+    /// Parse a supported JSON number and store its canonical decimal spelling.
     #[must_use]
     pub fn new(text: String) -> Option<Self> {
-        is_json_number(&text).then_some(Self(text))
+        canonical_number(&text).map(Self)
     }
 
     /// The exact decimal spelling.
@@ -336,7 +336,7 @@ impl Value {
         }
     }
 
-    /// Render a scalar while preserving exact number spellings.
+    /// Render a scalar as text.
     #[must_use]
     pub fn scalar_text(&self) -> Option<String> {
         match self {

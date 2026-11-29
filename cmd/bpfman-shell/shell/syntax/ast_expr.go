@@ -22,6 +22,9 @@ type LiteralExpr struct {
 	// string.
 	Quoted bool
 
+	// Evaluated marks a parenthesised literal used as an argument.
+	Evaluated bool
+
 	source.Span
 }
 

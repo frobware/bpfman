@@ -109,6 +109,7 @@ impl Machine<'_> {
     ) -> Result<Option<CommandPurpose>, String> {
         use bpfman_shell_ir::PureBuiltin;
         let builtin = match head {
+            "decimal" => Some(PureBuiltin::Decimal),
             "range" => Some(PureBuiltin::Range),
             "zip" => Some(PureBuiltin::Zip),
             "u32le" => Some(PureBuiltin::U32Le),

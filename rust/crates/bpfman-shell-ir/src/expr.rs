@@ -12,6 +12,8 @@ pub enum ExpressionKind {
     Word(String),
     /// A quoted string.
     Quoted(String),
+    /// A parenthesised literal evaluated in an argument position.
+    EvaluatedLiteral(Box<Expression>),
     /// A variable lookup with optional path.
     Variable(VariableRef),
     /// An adapter applied to a variable lookup.
@@ -202,6 +204,8 @@ pub enum MatchPredicate {
 pub enum PureBuiltin {
     /// The `jq` builtin.
     Jq,
+    /// Parse text as an exact decimal.
+    Decimal,
     /// The `u32le` builtin.
     U32Le,
     /// The `u64le` builtin.

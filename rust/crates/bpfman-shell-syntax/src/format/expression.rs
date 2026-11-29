@@ -23,18 +23,19 @@ pub(super) fn write(
     position: Position,
     depth: Option<usize>,
 ) {
-    let needs_group = match position {
-        Position::Top => false,
-        Position::Atom => compound(expression.kind()),
-        Position::CommandArgument => {
-            compound(expression.kind())
-                || matches!(expression.kind(), Kind::PureCall { .. } | Kind::Record(_))
-        }
-        Position::ListElement => compound(expression.kind()),
-        Position::FunctionArgument => {
-            compound(expression.kind()) || matches!(expression.kind(), Kind::PureCall { .. })
-        }
-    };
+    let needs_group = expression.is_evaluated_literal()
+        || match position {
+            Position::Top => false,
+            Position::Atom => compound(expression.kind()),
+            Position::CommandArgument => {
+                compound(expression.kind())
+                    || matches!(expression.kind(), Kind::PureCall { .. } | Kind::Record(_))
+            }
+            Position::ListElement => compound(expression.kind()),
+            Position::FunctionArgument => {
+                compound(expression.kind()) || matches!(expression.kind(), Kind::PureCall { .. })
+            }
+        };
     if needs_group {
         out.push('(');
     }

@@ -1,10 +1,6 @@
 package syntax
 
 import (
-	"bytes"
-	"encoding/json"
-	"io"
-	"math"
 	"strings"
 	"time"
 
@@ -280,36 +276,6 @@ type DefParam struct {
 // DefParamTypes lists the accepted parameter annotation types in
 // the order error messages cite them.
 var DefParamTypes = []string{"number", "string", "bool"}
-
-// IsJSONNumber reports whether text is exactly one JSON number.
-// This is the validation a `number` parameter annotation applies to
-// a bare word, because the shell stores numbers as json.Number:
-// anything looser (Go's ParseFloat accepts NaN, Inf, hex floats,
-// and a leading +) would smuggle values into json.Number that every
-// JSON-oriented path downstream rejects. JSON's grammar also
-// forbids leading zeros, which is the right strictness for an
-// input boundary.
-func IsJSONNumber(text string) bool {
-	dec := json.NewDecoder(bytes.NewReader([]byte(text)))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
-		return false
-	}
-	if _, ok := v.(json.Number); !ok {
-		return false
-	}
-	// Exactly one value: trailing data means the word was not a
-	// single number.
-	if dec.Decode(&v) != io.EOF {
-		return false
-	}
-	if IsIntegralJSONNumber(text) {
-		return true
-	}
-	f, err := json.Number(text).Float64()
-	return err == nil && !math.IsInf(f, 0) && !math.IsNaN(f)
-}
 
 // IsIntegralJSONNumber reports whether text is a JSON number whose
 // syntax denotes an integer. It assumes callers have already
