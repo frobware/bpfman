@@ -549,7 +549,7 @@ fn matches_reports_nested_failures_and_unclaimed_fields() -> io::Result<()> {
         "{stderr}"
     );
     assert!(
-        stderr.contains("<stdin>:4:5: left.keep: expected \"1\", got \"2\""),
+        stderr.contains("<stdin>:4:5: left.keep: expected 1, got 2"),
         "{stderr}"
     );
     assert!(

@@ -29,6 +29,7 @@ func TestRustShellFixtureContracts(t *testing.T) {
 		{"dynamic-list-index", checkDynamicListIndexContract},
 		{"numeric-comparison", checkNumericComparisonContract},
 		{"decimal-arithmetic", checkDecimalArithmeticContract},
+		{"typed-matches", checkTypedMatchesContract},
 		{"query-outcomes", checkQueryOutcomeContract},
 	} {
 		t.Run(contract.name, func(t *testing.T) {

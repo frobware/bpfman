@@ -515,3 +515,55 @@ assert not (not-empty -0.000)
 		assert.Contains(t, stderr, "not numeric")
 	})
 }
+
+func TestScriptRun_TypedMatches(t *testing.T) {
+	t.Parallel()
+	checkTypedMatchesContract(t, runWholeProgramStdin)
+}
+
+func checkTypedMatchesContract(t *testing.T, run func(*testing.T, string) (string, string, error)) {
+	t.Helper()
+	const setup = `let doc = (jq . '{"number":1,"text":"1","flag":true,"word":"true","items":[1,true,null],"record":{"n":1}}')
+let items = (jq . '[1.00,true,null]')
+let other = (jq . '["1",true,null]')
+`
+	t.Run("equal values", func(t *testing.T) {
+		_, stderr, err := run(t, setup+`let record = (jq . '{"n":1.00}')
+assert $doc matches {
+    number: 1.00
+    text: "1"
+    flag: true
+    word: "true"
+    items: $items
+    record: $record
+}
+`)
+		require.NoError(t, err, stderr)
+	})
+	t.Run("different types", func(t *testing.T) {
+		stdout, stderr, err := run(t, setup+`assert $doc matches {
+    number: "1"
+    text: 1
+    flag: "true"
+    word: true
+    items: $other
+}
+print after
+`)
+		require.Error(t, err)
+		assert.Equal(t, "after\n", stdout)
+		assert.Contains(t, stderr, "5 mismatches")
+		assert.Contains(t, stderr, `number: expected "1", got 1`)
+		assert.Contains(t, stderr, `text: expected 1, got "1"`)
+		assert.Contains(t, stderr, `flag: expected "true", got true`)
+		assert.Contains(t, stderr, `word: expected true, got "true"`)
+		assert.Contains(t, stderr, `items: expected ["1",true,null], got [1,true,null]`)
+	})
+	t.Run("structured diagnostics use JSON escapes", func(t *testing.T) {
+		_, stderr, err := run(t, `let doc = (jq . '{"items":[{"key\u0000":"value\u0000"}]}')
+assert $doc matches { items: [] }
+`)
+		require.Error(t, err)
+		assert.Contains(t, stderr, `items: expected [], got [{"key\u0000":"value\u0000"}]`)
+	})
+}

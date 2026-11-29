@@ -3,7 +3,9 @@ package runtime
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/bpfman/bpfman/cmd/bpfman-shell/shell/ir"
@@ -366,33 +368,40 @@ func matchesEmptyDescription(v Value) string {
 	return v.Kind().String()
 }
 
-// matchesValueEqual compares an actual value at a matches entry's
-// path with the entry's evaluated pattern value. Equality is
-// kind-aware: scalars compare by their Scalar() text (the legacy
-// behaviour), and structured values (lists, maps) compare via
-// their raw representation so `field: []` and `field: {}` patterns
-// work natively. Null values compare equal only to null.
 func matchesValueEqual(actual, expected Value) bool {
 	if isNullish(actual) || isNullish(expected) {
 		return isNullish(actual) && isNullish(expected)
 	}
-	if actual.IsStructured() || expected.IsStructured() {
-		return reflect.DeepEqual(actual.Raw(), expected.Raw())
-	}
-	a, errA := actual.Scalar()
-	e, errE := expected.Scalar()
-	if errA != nil || errE != nil {
-		return reflect.DeepEqual(actual.Raw(), expected.Raw())
-	}
-
-	return a == e
+	return matchesDataEqual(actual.Raw(), expected.Raw())
 }
 
-// matchesValueDisplay renders a value for inclusion in a
-// mismatch diagnostic. Scalars use their Scalar() text in
-// quotes; lists and maps render as compact JSON so the
-// "expected X, got Y" line shows the actual contents instead
-// of opaque "[...]"/ "{...}" placeholders that hide the drift.
+func matchesDataEqual(actual, expected any) bool {
+	switch a := actual.(type) {
+	case []any:
+		e, ok := expected.([]any)
+		return ok && slices.EqualFunc(a, e, matchesDataEqual)
+	case map[string]any:
+		e, ok := expected.(map[string]any)
+		return ok && maps.EqualFunc(a, e, matchesDataEqual)
+	case json.Number, float64:
+		left, right := Value{v: actual}, Value{v: expected}
+		if compareKind(right) != "number" {
+			return false
+		}
+		l, errL := left.Scalar()
+		r, errR := right.Scalar()
+		if errL != nil || errR != nil {
+			return false
+		}
+		equal, err := evalNumericComparison("==", l, r)
+		return err == nil && equal.Raw() == true
+	default:
+		return reflect.DeepEqual(actual, expected)
+	}
+}
+
+// matchesValueDisplay preserves the distinction between quoted strings
+// and other scalar values in a mismatch.
 func matchesValueDisplay(v Value) string {
 	if isNullish(v) {
 		return "null"
@@ -409,7 +418,11 @@ func matchesValueDisplay(v Value) string {
 		return v.Kind().String()
 	}
 
-	return fmt.Sprintf("%q", s)
+	if compareKind(v) == "string" {
+		return fmt.Sprintf("%q", s)
+	}
+
+	return s
 }
 
 func isNullish(v Value) bool {

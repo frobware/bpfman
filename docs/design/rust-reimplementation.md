@@ -9019,6 +9019,21 @@ whole-value arguments to integer builtins. Go shell race tests and lint,
 the full Rust gate, and both implementations' file and local-image corpora
 passed.
 
+### Typed matcher values
+
+Both shells compare matcher values by type. Exact decimal equality applies
+inside lists and objects as well as at individual matcher rows. A shared
+stdin contract covers numbers and booleans paired with their string
+spellings, whole-value list and object patterns, and diagnostics that show
+the distinction between a string and a number or boolean. The matcher
+continues reporting every failing row in an assertion. Strings and object
+keys inside structured diagnostics use JSON escapes.
+
+The shared contract failed before this change and passed afterward against
+both shells. Go shell race tests and lint passed, and the full Rust gate
+passed all 92 kernel cases. Both shells passed their file and local-image
+script corpora with the existing host and implementation skips.
+
 ### Embedded jq number validation
 
 Both shells validate numeric input before evaluating the filter, including

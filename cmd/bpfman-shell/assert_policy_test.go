@@ -56,7 +56,7 @@ func TestAssertMatches_AllPass(t *testing.T) {
 
 	script := `assert $prog matches {
     record.meta.name: tracepoint_kill_recorder
-    status.kernel.id: 42
+    status.kernel.id: "42"
     status.kernel.tag: not-empty
     record.handles.pin_path: not-empty
 }
@@ -204,7 +204,7 @@ func TestAssertMatches_FailureLineNumbers_SourceRelative(t *testing.T) {
 	// three failing entries fall on source lines 2, 4, and 5.
 	script := `assert $prog matches {
     record.meta.name:        wrong_name
-    status.kernel.id:        42
+    status.kernel.id:        "42"
     status.kernel.tag:       not-empty
     record.handles.pin_path: ""
 }
@@ -237,7 +237,7 @@ func TestAssertMatches_FailureLineNumbers_AbsoluteFile(t *testing.T) {
 
 assert $prog matches {
     record.meta.name:        wrong_name
-    status.kernel.id:        42
+    status.kernel.id:        "42"
     record.handles.pin_path: ""
     status.kernel.tag:       not-empty
 }

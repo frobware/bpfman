@@ -28,6 +28,10 @@ tests/_tmp
 .history
 .DS_Store
 
+# Worktree-local environment and session files.
+/.envrc
+/resume
+
 # Ignore compiled C files
 .output
 

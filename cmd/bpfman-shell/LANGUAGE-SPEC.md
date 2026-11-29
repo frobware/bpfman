@@ -261,6 +261,14 @@ an expression operator, not a command tail. A failed assertion over a
 paths. `matches exhaustive` additionally requires that the checked shape
 not contain unspecified fields.
 
+Value patterns compare by type and value. Strings compare as text,
+booleans compare by value, and numbers compare as exact decimals
+(`1` matches `1.00`). A number and a string with the same spelling
+are a mismatch. Lists compare element by element in order, and objects
+compare by their keys and corresponding values. The same rules apply
+inside lists and objects. A missing field is a mismatch even when the
+pattern is `null`.
+
 Pure builtins are side-effect-free expression functions registered by
 the shell. The builtin surface includes `decimal`, `jq`, `range`, `zip`,
 `u32le`, and `u64le`. Static arity checks may reject incorrect pure

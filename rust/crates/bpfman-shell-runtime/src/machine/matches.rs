@@ -138,31 +138,55 @@ fn qualified(prefix: &str, path: &str) -> String {
 
 fn display(value: &Value) -> String {
     match value {
-        Value::Absent | Value::Null => "null".to_owned(),
-        Value::List(items) if items.is_empty() => "[]".to_owned(),
-        Value::List(_) => "<list>".to_owned(),
-        value
-            if value
-                .record_fields()
-                .is_some_and(|fields| fields.is_empty()) =>
-        {
-            "{}".to_owned()
-        }
-        value => value
-            .scalar_text()
-            .map_or_else(|| "<object>".to_owned(), |text| format!("{text:?}")),
+        Value::String(text) => format!("{text:?}"),
+        _ => display_json(value),
     }
 }
 
+fn display_json(value: &Value) -> String {
+    match value {
+        Value::Absent => "null".to_owned(),
+        Value::String(text) => quote_json(text),
+        Value::List(items) => format!(
+            "[{}]",
+            items.iter().map(display_json).collect::<Vec<_>>().join(",")
+        ),
+        value => {
+            if let Some(fields) = value.record_fields() {
+                let fields = fields
+                    .iter()
+                    .map(|(key, value)| format!("{}:{}", quote_json(key), display_json(value)))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                return format!("{{{fields}}}");
+            }
+            value.scalar_text().unwrap_or_else(|| "<object>".to_owned())
+        }
+    }
+}
+
+fn quote_json(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => quoted.push_str(r#"\""#),
+            '\\' => quoted.push_str(r"\\"),
+            '\u{08}' => quoted.push_str(r"\b"),
+            '\u{0c}' => quoted.push_str(r"\f"),
+            '\n' => quoted.push_str(r"\n"),
+            '\r' => quoted.push_str(r"\r"),
+            '\t' => quoted.push_str(r"\t"),
+            '\u{00}'..='\u{1f}' | '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
+                quoted.push_str(&format!(r"\u{:04x}", u32::from(ch)));
+            }
+            _ => quoted.push(ch),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
 fn equal(actual: &Value, expected: &Value) -> bool {
-    if matches!(actual, Value::Null | Value::Absent)
-        || matches!(expected, Value::Null | Value::Absent)
-    {
-        return matches!(actual, Value::Null | Value::Absent)
-            && matches!(expected, Value::Null | Value::Absent);
-    }
-    match (actual.scalar_text(), expected.scalar_text()) {
-        (Some(actual), Some(expected)) => actual == expected,
-        _ => actual == expected,
-    }
+    matches!((actual, expected), (Value::Null, Value::Absent)) || actual == expected
 }
