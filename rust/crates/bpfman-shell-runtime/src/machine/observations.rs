@@ -7,6 +7,10 @@ pub(super) type EvalResult<T> = Result<T, EvalError>;
 
 pub(super) enum EvalError {
     Message(String),
+    At {
+        span: Span,
+        message: String,
+    },
     Path {
         key: *const Expression,
         request: PathRequest,

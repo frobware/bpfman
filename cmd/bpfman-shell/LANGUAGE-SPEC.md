@@ -108,6 +108,12 @@ Explicit JSON null is distinct from absence. Predicates and path
 lookups must preserve the three-way distinction between a missing field,
 a present field whose value is null, and a present non-null value.
 
+Every list literal element and every `record { ... }` literal field must
+evaluate to a value. If an expression produces no result, evaluation of
+the literal fails and reports the element or field. Use `null` for an
+explicit empty slot. At the `jq` input boundary, an absent value is passed
+as JSON null, so `jq . $value` can explicitly supply a null fallback.
+
 Values may carry an origin kind. Origin kinds are not user-defined
 types; they are authority and shape tags used by builtins and static
 checking. The kinds, by the names they render in diagnostics, are:

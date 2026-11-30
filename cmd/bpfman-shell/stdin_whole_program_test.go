@@ -600,3 +600,45 @@ assert $doc matches { items: [] }
 		assert.Contains(t, stderr, `items: expected [], got [{"key\u0000":"value\u0000"}]`)
 	})
 }
+
+func TestScriptRun_CollectionMembers(t *testing.T) {
+	t.Parallel()
+	checkCollectionMembersContract(t, runWholeProgramStdin)
+}
+
+func checkCollectionMembersContract(t *testing.T, run func(*testing.T, string) (string, string, error)) {
+	t.Helper()
+	const setup = "let absent = (jq empty null)\nassert missing $absent\n"
+	for _, tc := range []struct {
+		name     string
+		expr     string
+		message  string
+		location string
+	}{
+		{"list", "[42\n    $absent\n]", "list element produced no value", "<stdin>:4:5"},
+		{"record", "record {\n    n: $absent\n}", `record field "n" produced no value`, "<stdin>:4:8"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, stderr, err := run(t, setup+"let data = "+tc.expr+"\n")
+			require.Error(t, err)
+			assert.Contains(t, stderr, tc.message)
+			assert.Contains(t, stderr, tc.location)
+		})
+	}
+	t.Run("explicit null", func(t *testing.T) {
+		stdout, stderr, err := run(t, setup+`let explicit = (jq . $absent)
+let items = [$explicit]
+let data = record { items: $items
+    n: null
+}
+assert null $data.items[0]
+assert null $data.n
+assert $data matches { items[0]: null
+    n: null
+}
+print (jq 'tojson' $data)
+`)
+		require.NoError(t, err, stderr)
+		assert.Equal(t, `{"items":[null],"n":null}`+"\n", stdout)
+	})
+}

@@ -9036,6 +9036,20 @@ both shells. Go shell race tests and lint passed, and the full Rust gate
 passed all 92 kernel cases. Both shells passed their file and local-image
 script corpora with the existing host and implementation skips.
 
+### Collection literal members
+
+List and record literals reject members whose expressions produce no result.
+Go previously exposed an absent list element as null, while Rust exposed it
+as missing. Both accepted absent record fields and projected them as JSON
+null. The shared stdin contract checks the exact source locations of
+absent members in multiline literals. It also covers explicit conversion
+through jq, and lookup, matching, and JSON serialization of explicit null
+members.
+
+The shared regression failed before the fix and passed afterward on both
+shells. Go race tests and lint passed. The full Rust gate passed all 92
+kernel cases. Both shells passed the local file and image script corpora.
+
 ### Embedded jq number validation
 
 Both shells validate numeric input before evaluating the filter, including

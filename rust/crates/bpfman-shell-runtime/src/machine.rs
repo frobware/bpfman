@@ -539,6 +539,7 @@ impl<'a> Machine<'a> {
                     Err(message) => self.error(&request.statement_span, message),
                 },
                 Err(EvalError::Message(message)) => self.error(span, message),
+                Err(EvalError::At { span, message }) => self.error(&span, message),
                 Err(EvalError::Path { key, request }) => {
                     self.offset -= 1;
                     let span = request.span.clone();
@@ -1166,7 +1167,16 @@ impl<'a> Machine<'a> {
             ir::ExpressionKind::List(items) => Value::List(
                 items
                     .iter()
-                    .map(|item| self.eval(item))
+                    .map(|item| -> EvalResult<_> {
+                        let value = self.eval(item)?;
+                        if value == Value::Absent {
+                            return Err(EvalError::At {
+                                span: item.span.clone(),
+                                message: "list element produced no value".to_owned(),
+                            });
+                        }
+                        Ok(value)
+                    })
                     .collect::<Result<_, _>>()?,
             ),
             ir::ExpressionKind::Matches { target, block } => {
@@ -1217,9 +1227,15 @@ impl<'a> Machine<'a> {
             ir::ExpressionKind::Record(fields) => Value::Record(
                 fields
                     .iter()
-                    .map(|field| {
-                        self.eval(&field.value)
-                            .map(|value| (field.name.clone(), value))
+                    .map(|field| -> EvalResult<_> {
+                        let value = self.eval(&field.value)?;
+                        if value == Value::Absent {
+                            return Err(EvalError::At {
+                                span: field.value.span.clone(),
+                                message: format!("record field {:?} produced no value", field.name),
+                            });
+                        }
+                        Ok((field.name.clone(), value))
                     })
                     .collect::<Result<_, _>>()?,
             ),

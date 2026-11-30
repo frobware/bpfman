@@ -31,6 +31,9 @@ func evalExpr(expr ir.Expr, env *Env) (Value, error) {
 			if err != nil {
 				return Value{}, err
 			}
+			if v.IsNil() {
+				return Value{}, syntax.SpanErrorf(irExprSpan(elem), "list element produced no value")
+			}
 
 			out = append(out, v.Raw())
 			o := v.Origin()
@@ -50,6 +53,9 @@ func evalExpr(expr ir.Expr, env *Env) (Value, error) {
 			v, err := evalExpr(field.Expr, env)
 			if err != nil {
 				return Value{}, err
+			}
+			if v.IsNil() {
+				return Value{}, syntax.SpanErrorf(irExprSpan(field.Expr), "record field %q produced no value", field.Name)
 			}
 
 			fields[field.Name] = v
