@@ -269,10 +269,19 @@ func evalMatchesAgainst(target Value, targetName, displayPrefix string, block re
 			claimed[entry.Path] = true
 		}
 		displayPath := joinMatchesPath(displayPrefix, entry.Path)
+		if entry.SubBlock == nil && entry.Predicate == "" && entry.Value.IsNil() {
+			appendMatchMismatch(dst, entry.Pos, fmt.Sprintf("%s: expected expression produced no value", displayPath))
+			continue
+		}
 
 		actual, err := target.LookupValue(targetName, entry.Path)
 		if err != nil {
 			appendMatchMismatch(dst, entry.Pos, fmt.Sprintf("%s: %v", displayPath, err))
+			continue
+		}
+
+		if actual.IsNil() {
+			appendMatchMismatch(dst, entry.Pos, fmt.Sprintf("%s: field is missing", displayPath))
 			continue
 		}
 
@@ -369,8 +378,8 @@ func matchesEmptyDescription(v Value) string {
 }
 
 func matchesValueEqual(actual, expected Value) bool {
-	if isNullish(actual) || isNullish(expected) {
-		return isNullish(actual) && isNullish(expected)
+	if actual.IsNull() || expected.IsNull() {
+		return actual.IsNull() && expected.IsNull()
 	}
 	return matchesDataEqual(actual.Raw(), expected.Raw())
 }

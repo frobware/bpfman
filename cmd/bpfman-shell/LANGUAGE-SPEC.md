@@ -267,7 +267,8 @@ booleans compare by value, and numbers compare as exact decimals
 are a mismatch. Lists compare element by element in order, and objects
 compare by their keys and corresponding values. The same rules apply
 inside lists and objects. A missing field is a mismatch even when the
-pattern is `null`.
+pattern is `null`. An expected expression that produces no value
+reports a mismatch at that field.
 
 Pure builtins are side-effect-free expression functions registered by
 the shell. The builtin surface includes `decimal`, `jq`, `range`, `zip`,

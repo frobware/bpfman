@@ -57,6 +57,13 @@ impl Machine<'_> {
                 _ => None,
             };
             let path = qualified(prefix, &entry.path);
+            if expected == Some(Value::Absent) {
+                report.record(
+                    &entry.span,
+                    format!("{path}: expected expression produced no value"),
+                );
+                continue;
+            }
             let actual = match self.lookup_path(value.clone(), &entry.path) {
                 Ok(Value::Absent) => {
                     report.record(&entry.span, format!("{path}: field is missing"));
@@ -70,7 +77,7 @@ impl Machine<'_> {
             };
             let label = match &entry.pattern {
                 MatchPattern::Value(_) => expected
-                    .filter(|expected| !equal(&actual, expected))
+                    .filter(|expected| expected != &actual)
                     .map(|expected| display(&expected)),
                 MatchPattern::Nested(nested) => {
                     self.matches_block(&actual, nested, &path, report)?;
@@ -185,8 +192,4 @@ fn quote_json(text: &str) -> String {
     }
     quoted.push('"');
     quoted
-}
-
-fn equal(actual: &Value, expected: &Value) -> bool {
-    matches!((actual, expected), (Value::Null, Value::Absent)) || actual == expected
 }

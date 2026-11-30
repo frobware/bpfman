@@ -9027,7 +9027,9 @@ stdin contract covers numbers and booleans paired with their string
 spellings, whole-value list and object patterns, and diagnostics that show
 the distinction between a string and a number or boolean. The matcher
 continues reporting every failing row in an assertion. Strings and object
-keys inside structured diagnostics use JSON escapes.
+keys inside structured diagnostics use JSON escapes. An expected
+expression that produces no value is a mismatch with a field-path
+diagnostic. A null pattern requires a present null value.
 
 The shared contract failed before this change and passed afterward against
 both shells. Go shell race tests and lint passed, and the full Rust gate

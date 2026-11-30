@@ -559,6 +559,39 @@ print after
 		assert.Contains(t, stderr, `word: expected true, got "true"`)
 		assert.Contains(t, stderr, `items: expected ["1",true,null], got [1,true,null]`)
 	})
+	t.Run("absent expected value", func(t *testing.T) {
+		stdout, stderr, err := run(t, `let doc = (jq . '{"nested":{"n":null},"other":true}')
+let absent = (jq empty null)
+assert missing $absent
+assert $doc matches { nested.n: null }
+assert $doc matches {
+    nested.n: $absent
+    other: false
+}
+print after
+`)
+		require.Error(t, err)
+		assert.Equal(t, "after\n", stdout)
+		assert.Contains(t, stderr, "2 mismatches")
+		assert.Contains(t, stderr, "nested.n: expected expression produced no value")
+		assert.Contains(t, stderr, "other: expected false, got true")
+	})
+	t.Run("indexed null is present", func(t *testing.T) {
+		_, stderr, err := run(t, `let doc = (jq . '{"items":[null]}')
+assert null $doc.items[0]
+assert $doc matches { items[0]: null }
+`)
+		require.NoError(t, err, stderr)
+	})
+	t.Run("null pattern requires a present field", func(t *testing.T) {
+		_, stderr, err := run(t, `let doc = (jq . '{}')
+assert $doc matches { n: null }
+`)
+		require.Error(t, err)
+		assert.Contains(t, stderr, "1 mismatch")
+		assert.Contains(t, stderr, "n: ")
+		assert.Contains(t, stderr, "field")
+	})
 	t.Run("structured diagnostics use JSON escapes", func(t *testing.T) {
 		_, stderr, err := run(t, `let doc = (jq . '{"items":[{"key\u0000":"value\u0000"}]}')
 assert $doc matches { items: [] }

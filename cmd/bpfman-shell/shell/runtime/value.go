@@ -254,7 +254,7 @@ func (v Value) withOrigin(o any, k semantics.OriginKind) Value {
 // IndexValue returns the i'th element of v.v (which must be []any)
 // as a Value, preserving per-element origin and kind when v carries
 // a parallel origin slice. Out-of-range i or non-list v returns an
-// empty Value.
+// empty Value. A nil element at a valid index represents explicit null.
 //
 // Used by foreach iteration and bind-collect so that a list whose
 // elements carry typed origins (e.g. a list of bpfman.Link records
@@ -269,6 +269,9 @@ func (v Value) IndexValue(i int) Value {
 		return Value{}
 	}
 	out := Value{v: list[i]}
+	if list[i] == nil {
+		out = NullValue()
+	}
 	if origin, kind := semantics.WalkSuborigin(v.origin, []syntax.PathStep{{Index: i, IsIndex: true}}); origin != nil {
 		out.origin = origin
 		out.kind = kind
