@@ -584,14 +584,17 @@ func (c *checker) bindPrimaryShape(cmd *syntax.CommandStmt, headIsDef bool) sema
 }
 
 func (c *checker) bindOutcomeShape(cmd *syntax.CommandStmt, headIsDef bool) semantics.Shape {
-	return outcomeShape(c.bindPrimaryShape(cmd, headIsDef))
+	return outcomeShape(c.bindPrimaryShape(cmd, headIsDef), headIsDef && c.defHasReturn[bindHeadDefName(cmd)])
 }
 
 func (c *checker) bindCollectTargetShape(n *syntax.BindStmt) semantics.Shape {
 	producerShape := openShape()
+	resultShape := outcomeShape(producerShape, false)
 	if n.Collect != nil && len(n.Collect.Body) > 0 {
 		if last, ok := n.Collect.Body[len(n.Collect.Body)-1].(*syntax.CommandStmt); ok {
-			producerShape = c.bindPrimaryShape(last, c.bindHeadDef(last))
+			headIsDef := c.bindHeadDef(last)
+			producerShape = c.bindPrimaryShape(last, headIsDef)
+			resultShape = c.bindOutcomeShape(last, headIsDef)
 		}
 	}
 	elem := semantics.CloneShape(producerShape)
@@ -603,12 +606,12 @@ func (c *checker) bindCollectTargetShape(n *syntax.BindStmt) semantics.Shape {
 	if n.Guard {
 		return values
 	}
-	return collectOutcomeShape(producerShape)
+	return collectOutcomeShape(producerShape, resultShape)
 }
 
-func outcomeShape(primary semantics.Shape) semantics.Shape {
+func outcomeShape(primary semantics.Shape, explicitReturn bool) semantics.Shape {
 	out := semantics.CloneShape(semantics.KindShape(semantics.OriginEnvelope))
-	if primary.Kind != semantics.OriginEnvelope {
+	if explicitReturn || primary.Kind != semantics.OriginEnvelope {
 		if out.Fields == nil {
 			out.Fields = map[string]semantics.Shape{}
 		}
@@ -617,16 +620,9 @@ func outcomeShape(primary semantics.Shape) semantics.Shape {
 	return out
 }
 
-func collectOutcomeShape(value semantics.Shape) semantics.Shape {
-	result := outcomeShape(value)
-	values := semantics.Shape{Sealed: false, Kind: semantics.OriginUnknown}
-	if value.Kind != semantics.OriginEnvelope {
-		elem := semantics.CloneShape(value)
-		values.Elem = &elem
-	} else {
-		elem := semantics.CloneShape(semantics.KindShape(semantics.OriginEnvelope))
-		values.Elem = &elem
-	}
+func collectOutcomeShape(value, result semantics.Shape) semantics.Shape {
+	elem := semantics.CloneShape(value)
+	values := semantics.Shape{Sealed: false, Kind: semantics.OriginUnknown, Elem: &elem}
 	return semantics.Shape{
 		Sealed: true,
 		Kind:   semantics.OriginEnvelope,

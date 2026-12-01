@@ -102,7 +102,7 @@ func ValueFromEnvelope(e Envelope) Value {
 func ValueFromOutcome(result BindResult) Value {
 	fields := envelopeFields(result.Rc)
 	var valueOrigin any
-	if hasDistinctPrimary(result.Primary) {
+	if !result.Primary.IsNil() && (result.explicitReturn || result.Primary.Kind() != semantics.OriginEnvelope) {
 		fields["value"] = result.Primary
 		valueOrigin = result.Primary.Origin()
 	}
@@ -134,10 +134,6 @@ func envelopeFields(e Envelope) map[string]Value {
 		fields["pid"] = ValueFromAny(numFromInt(e.PID)).WithKind(semantics.OriginScalar)
 	}
 	return fields
-}
-
-func hasDistinctPrimary(v Value) bool {
-	return !v.IsNil() && v.Kind() != semantics.OriginEnvelope
 }
 
 func valueList(values []Value) Value {
@@ -207,6 +203,9 @@ type BindResult struct {
 	// for providers with no separate payload it is
 	// ValueFromEnvelope(Rc).
 	Primary Value
+
+	// An explicit def return is a payload even when it is an outcome.
+	explicitReturn bool
 
 	// EmptyResult reports a successful value builtin with no payload.
 	// Pure calls expose absence, while command binds retain their envelope.

@@ -559,6 +559,59 @@ print after
 		assert.Contains(t, stderr, `word: expected true, got "true"`)
 		assert.Contains(t, stderr, `items: expected ["1",true,null], got [1,true,null]`)
 	})
+	const outcomeSetup = `let outcome <- print hello
+let projected = (jq . $outcome)
+let wrapped = record {
+    result: $outcome
+    results: [$outcome]
+}
+`
+	t.Run("outcome fields match plain records", func(t *testing.T) {
+		_, stderr, err := run(t, outcomeSetup+`assert $wrapped matches {
+    result: $projected
+    results: [$projected]
+}
+let plain = record { result: $projected }
+assert $plain matches { result: $outcome }
+`)
+		require.NoError(t, err, stderr)
+	})
+	t.Run("outcome field mismatch renders the record", func(t *testing.T) {
+		_, stderr, err := run(t, outcomeSetup+`let changed = (jq '.stdout = "wrong"' $outcome)
+assert $wrapped matches { results: [$changed] }
+`)
+		require.Error(t, err)
+		assert.Contains(t, stderr, "1 mismatch")
+		assert.Contains(t, stderr, `results: expected [{"exit_code":0,"killed":false,"ok":true,"signal":"","stderr":"","stdout":"wrong"}], got [{"exit_code":0,"killed":false,"ok":true,"signal":"","stderr":"","stdout":"hello\n"}]`)
+	})
+	t.Run("helper returns preserve nested outcomes", func(t *testing.T) {
+		_, stderr, err := run(t, `def wrap(x) { return $x }
+def no_return() { print done }
+let inner <- print hello
+let middle <- wrap $inner
+let outer <- wrap $middle
+let fallback <- no_return
+let projected = (jq . $outer)
+let doc = record { outcome: $outer }
+assert $outer.value.value.stdout == "hello\n"
+assert (jq 'has("value")' $fallback) == false
+assert $doc matches { outcome: $projected }
+`)
+		require.NoError(t, err, stderr)
+	})
+	t.Run("checked helper return exposes its known outcome shape", func(t *testing.T) {
+		_, stderr, err := run(t, `def local_outcome() {
+    let inner <- print local
+    return $inner
+}
+let outer <- local_outcome
+assert $outer.value.stdout == "local\n"
+let collected <- foreach n in [1] { local_outcome }
+assert $collected.results[0].value.stdout == "local\n"
+assert $collected.values[0].stdout == "local\n"
+`)
+		require.NoError(t, err, stderr)
+	})
 	t.Run("absent expected value", func(t *testing.T) {
 		stdout, stderr, err := run(t, `let doc = (jq . '{"nested":{"n":null},"other":true}')
 let absent = (jq empty null)

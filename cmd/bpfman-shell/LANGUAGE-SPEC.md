@@ -271,7 +271,8 @@ Value patterns compare by type and value. Strings compare as text,
 booleans compare by value, and numbers compare as exact decimals
 (`1` matches `1.00`). A number and a string with the same spelling
 are a mismatch. Lists compare element by element in order, and objects
-compare by their keys and corresponding values. The same rules apply
+compare by their keys and corresponding values. Command outcomes and typed
+records compare as objects using their exposed fields. The same rules apply
 inside lists and objects. A missing field is a mismatch even when the
 pattern is `null`. An expected expression that produces no value
 reports a mismatch at that field.
@@ -312,6 +313,9 @@ the envelope fields and, when there is a distinct primary, a `value`
 field preserving the primary's origin. `guard x <- COMMAND` requires a
 successful envelope and binds the primary directly. On failure, `guard`
 halts the script with a guard failure.
+
+An explicit helper return can itself be an outcome. The caller's
+outcome then exposes that returned outcome under `value`.
 
 Command-position dispatch and bind-position dispatch must resolve user
 defs before external commands or builtins where the dispatch policy says

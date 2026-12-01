@@ -512,13 +512,14 @@ pub fn pure_shape(builtin: PureBuiltin) -> Shape {
 /// Unknown dynamic heads remain open; unrecognized literal heads are external
 /// commands and return a result envelope.
 #[must_use]
-pub fn bind_primary_shape(command: &Command) -> Shape {
+pub fn bind_primary_shape(command: &Command) -> PrimaryShape {
     let ExpressionKind::Word(head) = command.head().kind() else {
-        return Shape::unknown();
+        return PrimaryShape::Payload(Shape::unknown());
     };
-    native_bind_shape(command).unwrap_or_else(|| {
-        PureBuiltin::from_name(head).map_or_else(|| kind_shape(OriginKind::Result), pure_shape)
-    })
+    match native_bind_shape(command).or_else(|| PureBuiltin::from_name(head).map(pure_shape)) {
+        Some(shape) if shape.origin() != OriginKind::Result => PrimaryShape::Payload(shape),
+        _ => PrimaryShape::Envelope,
+    }
 }
 
 /// Return the registered shape of a native bind head. An open shape still
@@ -568,22 +569,42 @@ pub fn native_bind_shape(command: &Command) -> Option<Shape> {
     })
 }
 
+/// Shape of a command's primary result, with its source.
+#[derive(Clone)]
+pub enum PrimaryShape {
+    /// The command supplies only the execution envelope.
+    Envelope,
+    /// The command can supply a distinct payload.
+    Payload(Shape),
+}
+
+impl PrimaryShape {
+    /// Shape of the value exposed by guard.
+    #[must_use]
+    pub fn guarded(&self) -> Shape {
+        match self {
+            Self::Envelope => kind_shape(OriginKind::Result),
+            Self::Payload(shape) => shape.clone(),
+        }
+    }
+}
+
 /// The outcome visible from a `let NAME <- COMMAND` bind.
 #[must_use]
-pub fn outcome_shape(primary: Shape) -> Shape {
+pub fn outcome_shape(primary: PrimaryShape) -> Shape {
     let Shape::Record { origin, mut fields } = kind_shape(OriginKind::Result) else {
         unreachable!()
     };
-    if primary.origin() != OriginKind::Result {
-        fields.insert("value".to_owned(), primary);
+    if let PrimaryShape::Payload(shape) = primary {
+        fields.insert("value".to_owned(), shape);
     }
     Shape::Record { origin, fields }
 }
 
 /// Aggregate shape of a bind-collect loop, including indexed result shapes.
 #[must_use]
-pub fn collect_shape(primary: Shape, guard: bool) -> Shape {
-    let values = Shape::list(primary.clone());
+pub fn collect_shape(primary: PrimaryShape, guard: bool) -> Shape {
+    let values = Shape::list(primary.guarded());
     if guard {
         return values;
     }
@@ -636,8 +657,11 @@ mod tests {
         else {
             unreachable!()
         };
-        assert_eq!(bind_primary_shape(job).origin(), OriginKind::Job);
-        assert_eq!(bind_primary_shape(external).origin(), OriginKind::Result);
+        assert_eq!(bind_primary_shape(job).guarded().origin(), OriginKind::Job);
+        assert_eq!(
+            bind_primary_shape(external).guarded().origin(),
+            OriginKind::Result
+        );
         assert!(matches!(
             outcome_shape(bind_primary_shape(job)).field("value"),
             FieldLookup::Found(Shape::Record { .. })

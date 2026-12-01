@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
+
 use bpfman_shell_ir::{MatchBlock, MatchPattern, MatchPredicate};
 use bpfman_shell_source::Span;
 
-use super::{EvalResult, Machine, Value, is_empty, location};
+use super::{EvalResult, Machine, Value, is_empty, location, outcome_field};
 
 #[derive(Default)]
 pub(super) struct MatchReport(Vec<(Span, String)>);
@@ -64,7 +66,7 @@ impl Machine<'_> {
                 );
                 continue;
             }
-            let actual = match self.lookup_path(value.clone(), &entry.path) {
+            let mut actual = match self.lookup_path(value.clone(), &entry.path) {
                 Ok(Value::Absent) => {
                     report.record(&entry.span, format!("{path}: field is missing"));
                     continue;
@@ -76,9 +78,13 @@ impl Machine<'_> {
                 }
             };
             let label = match &entry.pattern {
-                MatchPattern::Value(_) => expected
-                    .filter(|expected| expected != &actual)
-                    .map(|expected| display(&expected)),
+                MatchPattern::Value(_) => {
+                    actual = project(actual)?;
+                    let expected = expected.map(project).transpose()?;
+                    expected
+                        .filter(|expected| expected != &actual)
+                        .map(|expected| display(&expected))
+                }
                 MatchPattern::Nested(nested) => {
                     self.matches_block(&actual, nested, &path, report)?;
                     None
@@ -97,9 +103,10 @@ impl Machine<'_> {
                 MatchPattern::Predicate(_) => None,
             };
             if let Some(expected) = label {
+                let actual = display(&actual);
                 report.record(
                     &entry.span,
-                    format!("{path}: expected {expected}, got {}", display(&actual)),
+                    format!("{path}: expected {expected}, got {actual}"),
                 );
             }
         }
@@ -117,22 +124,56 @@ impl Machine<'_> {
     }
 }
 
+// Value patterns see the same record fields as path lookup, regardless of
+// the runtime type that supplies them.
+fn project(value: Value) -> Result<Value, String> {
+    match value {
+        Value::List(items) => items
+            .into_iter()
+            .map(project)
+            .collect::<Result<_, _>>()
+            .map(Value::List),
+        Value::Outcome(mut outcome) => {
+            let primary = std::mem::replace(&mut outcome.primary, Value::Absent);
+            let mut fields = outcome_keys(&outcome)
+                .into_iter()
+                .map(|key| Ok((key.to_owned(), outcome_field(&outcome, key)?)))
+                .collect::<Result<BTreeMap<_, _>, String>>()?;
+            if primary != Value::Absent {
+                fields.insert("value".to_owned(), project(primary)?);
+            }
+            Ok(Value::Record(fields))
+        }
+        Value::Record(fields) | Value::BpfmanRecord { fields, .. } => fields
+            .into_iter()
+            .map(|(key, value)| Ok((key, project(value)?)))
+            .collect::<Result<_, _>>()
+            .map(Value::Record),
+        value => match value.record_fields() {
+            Some(fields) => project(Value::Record(fields.clone())),
+            None => Ok(value),
+        },
+    }
+}
+
 fn keys(value: &Value) -> Option<Vec<&str>> {
     match value {
-        Value::Outcome(outcome) => {
-            let mut keys = vec!["exit_code", "killed", "ok", "signal", "stderr", "stdout"];
-            if outcome.pid.is_some() {
-                keys.push("pid");
-            }
-            if outcome.primary != Value::Absent {
-                keys.push("value");
-            }
-            Some(keys)
-        }
+        Value::Outcome(outcome) => Some(outcome_keys(outcome)),
         value => value
             .record_fields()
             .map(|record| record.keys().map(String::as_str).collect()),
     }
+}
+
+fn outcome_keys(outcome: &super::CommandResponse) -> Vec<&'static str> {
+    let mut keys = vec!["exit_code", "killed", "ok", "signal", "stderr", "stdout"];
+    if outcome.pid.is_some() {
+        keys.push("pid");
+    }
+    if outcome.primary != Value::Absent {
+        keys.push("value");
+    }
+    keys
 }
 
 fn qualified(prefix: &str, path: &str) -> String {
@@ -192,4 +233,28 @@ fn quote_json(text: &str) -> String {
     }
     quoted.push('"');
     quoted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CommandResponse;
+
+    #[test]
+    fn projects_nested_outcome_payloads() {
+        let mut value = Value::Null;
+        for _ in 0..64 {
+            value = Value::Outcome(Box::new(CommandResponse::success(value)));
+        }
+
+        let projected = project(value).expect("project nested outcomes");
+
+        let mut current = &projected;
+        for _ in 0..64 {
+            let fields = current.record_fields().expect("expected an outcome record");
+            assert_eq!(fields.get("ok"), Some(&Value::Bool(true)));
+            current = fields.get("value").expect("outcome payload");
+        }
+        assert_eq!(current, &Value::Null);
+    }
 }

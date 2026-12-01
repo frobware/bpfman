@@ -266,7 +266,7 @@ func callDefAsBind(def *defValue, args []Arg, callLoc source.Pos, env *Env) (Bin
 	if !hasReturn {
 		primary = ValueFromEnvelope(rc)
 	}
-	return BindResult{Rc: rc, Primary: primary}, nil
+	return BindResult{Rc: rc, Primary: primary, explicitReturn: hasReturn}, nil
 }
 
 // runDefCall is the shared body of callDef and callDefAsBind. It

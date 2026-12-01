@@ -1,13 +1,13 @@
 //! Infer definition bind results in isolated lexical frames.
 
-use bpfman_shell_semantics::{OriginKind, Shape, bind_primary_shape, collect_shape, kind_shape};
+use bpfman_shell_semantics::{PrimaryShape, Shape, bind_primary_shape, collect_shape};
 use bpfman_shell_syntax::{BindMode, Command, ExpressionKind, Statement, StatementKind};
 
 use super::Analysis;
 
 pub(super) enum Inference {
     Visiting,
-    Inferred(Shape),
+    Inferred(PrimaryShape),
 }
 
 enum Returns {
@@ -17,11 +17,11 @@ enum Returns {
 }
 
 impl Returns {
-    fn shape(self) -> Shape {
+    fn primary(self) -> PrimaryShape {
         match self {
-            Self::None => kind_shape(OriginKind::Result),
-            Self::Possible(_) => Shape::unknown(),
-            Self::Guaranteed(shape) => shape,
+            Self::None => PrimaryShape::Envelope,
+            Self::Possible(_) => PrimaryShape::Payload(Shape::unknown()),
+            Self::Guaranteed(shape) => PrimaryShape::Payload(shape),
         }
     }
 
@@ -69,16 +69,16 @@ fn join_shapes(left: Shape, right: Shape) -> Shape {
 }
 
 impl Analysis<'_> {
-    pub(super) fn primary_shape(&mut self, command: &Command) -> Shape {
+    pub(super) fn primary_shape(&mut self, command: &Command) -> PrimaryShape {
         let ExpressionKind::Word(head) = command.head().kind() else {
-            return Shape::unknown();
+            return PrimaryShape::Payload(Shape::unknown());
         };
         let Some(definition) = self.defs.get(head.as_str()).copied() else {
             return bind_primary_shape(command);
         };
         let name = definition.name().text();
         match self.returns.get(name) {
-            Some(Inference::Visiting) => return Shape::unknown(),
+            Some(Inference::Visiting) => return PrimaryShape::Payload(Shape::unknown()),
             Some(Inference::Inferred(shape)) => return shape.clone(),
             None => {}
         }
@@ -93,7 +93,7 @@ impl Analysis<'_> {
                     .map(|param| param.name().text().to_owned()),
                 definition.body(),
             )
-            .shape();
+            .primary();
         self.frames = caller;
         self.returns
             .insert(name, Inference::Inferred(shape.clone()));

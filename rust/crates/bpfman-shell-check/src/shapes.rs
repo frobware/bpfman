@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use bpfman_shell_semantics::{
-    FieldLookup, OriginKind, Shape, collect_shape, kind_shape, outcome_shape, pure_shape,
+    FieldLookup, OriginKind, PrimaryShape, Shape, collect_shape, kind_shape, outcome_shape,
+    pure_shape,
 };
 use bpfman_shell_source::Span;
 use bpfman_shell_syntax::{
@@ -99,15 +100,15 @@ impl Analysis<'_> {
     fn bind_shape(&mut self, mode: BindMode, command: &Command) -> Shape {
         let primary = self.primary_shape(command);
         match mode {
-            BindMode::Guard => primary,
+            BindMode::Guard => primary.guarded(),
             BindMode::Let => outcome_shape(primary),
         }
     }
 
-    fn collect_primary_shape(&mut self, body: &[Statement]) -> Shape {
+    fn collect_primary_shape(&mut self, body: &[Statement]) -> PrimaryShape {
         match body.last().map(Statement::kind) {
             Some(StatementKind::Command(command)) => self.primary_shape(command),
-            _ => Shape::unknown(),
+            _ => PrimaryShape::Payload(Shape::unknown()),
         }
     }
 

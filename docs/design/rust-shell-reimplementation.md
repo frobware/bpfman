@@ -375,6 +375,12 @@ setting again when it fires. Successful deferred prints and subprocesses
 publish their output.
 The runtime reports assertion failures at the source statement and
 structural mismatches at individual rows or nested exhaustive blocks.
+Value patterns compare and display the exposed fields of command outcomes
+and typed records, including when nested in lists or records.
+Both shells preserve a helper's explicitly returned outcome under the
+caller's `value` field.
+Static shape inference exposes that field in ordinary binds and collected
+iteration outcomes, including when the returned outcome's shape is known.
 It evaluates assertion operands once, retains ordinary assertion failures
 through later statements, and rejects assertions in helpers called under
 a poll.
