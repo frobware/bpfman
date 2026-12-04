@@ -137,7 +137,15 @@ fn project(value: Value) -> Result<Value, String> {
             let primary = std::mem::replace(&mut outcome.primary, Value::Absent);
             let mut fields = outcome_keys(&outcome)
                 .into_iter()
-                .map(|key| Ok((key.to_owned(), outcome_field(&outcome, key)?)))
+                .map(|key| {
+                    let value = match key {
+                        "stdout" => Value::String(std::mem::take(&mut outcome.stdout)),
+                        "stderr" => Value::String(std::mem::take(&mut outcome.stderr)),
+                        "signal" => Value::String(outcome.signal.take().unwrap_or_default()),
+                        _ => outcome_field(&outcome, key)?,
+                    };
+                    Ok((key.to_owned(), value))
+                })
                 .collect::<Result<BTreeMap<_, _>, String>>()?;
             if primary != Value::Absent {
                 fields.insert("value".to_owned(), project(primary)?);
@@ -239,6 +247,30 @@ fn quote_json(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::CommandResponse;
+
+    #[test]
+    fn projects_outcome_without_copying_output() {
+        let mut outcome = CommandResponse::success(Value::Absent);
+        outcome.stdout = "captured stdout".to_owned();
+        outcome.stderr = "captured stderr".to_owned();
+        outcome.signal = Some("TERM".to_owned());
+        let original = [
+            ("stdout", outcome.stdout.as_ptr()),
+            ("stderr", outcome.stderr.as_ptr()),
+            ("signal", outcome.signal.as_ref().expect("signal").as_ptr()),
+        ];
+
+        let projected = project(Value::Outcome(Box::new(outcome))).expect("project outcome");
+
+        let fields = projected.record_fields().expect("outcome record");
+        for (field, buffer) in original {
+            let projected_buffer = match fields.get(field) {
+                Some(Value::String(text)) => Some(text.as_ptr()),
+                _ => None,
+            };
+            assert_eq!(projected_buffer, Some(buffer), "copied {field}");
+        }
+    }
 
     #[test]
     fn projects_nested_outcome_payloads() {
