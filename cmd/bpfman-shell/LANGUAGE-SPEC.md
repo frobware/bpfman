@@ -346,7 +346,9 @@ For `guard xs <- foreach ...`, any non-ok iteration is a guard failure.
 On success, `xs` is a list of successful primary values. For `let r <-
 foreach ...`, `r.ok` is true only if all produced iterations succeeded,
 `r.results` contains one outcome per produced iteration, and `r.values`
-contains the primary values from successful iterations. `break` returns
+contains the primary values from successful iterations. An absent primary
+occupies a null slot in the list. In `r.results`, an absent primary omits
+the `value` field and an explicit null appears as `value: null`. `break` returns
 the partial collection. `continue` skips producing a value for that
 iteration.
 
@@ -425,8 +427,10 @@ returns.
 `return EXPR` is valid only inside a def body. The expression is
 mandatory. At command position, a returned value is discarded; the early
 exit is the observable effect. At bind position, the returned value is
-the primary payload. A def that falls through without `return` produces
-a successful envelope primary, matching no-payload command binds.
+the primary payload, including when the expression produces no value. A
+guarded bind or a thread expression preserves that absence. A def that falls
+through without `return` produces a successful envelope primary, matching
+no-payload command binds.
 
 Def-local defers run before the caller receives a bind-position result.
 If a def-local defer fails, `let r <- def_call ...` exposes the cleanup

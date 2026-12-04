@@ -4,8 +4,8 @@ use bpfman_shell_ir::{BlockId, Expression, ParameterType};
 use bpfman_shell_source::{Position, Span};
 
 use super::{
-    Argument, CommandPurpose, CommandRequest, CommandResponse, ExecutionError, Invocation, Machine,
-    Number, OutputRequest, OutputStream, Slot, Value, loops,
+    Argument, BindResult, CommandPurpose, CommandRequest, CommandResponse, ExecutionError,
+    Invocation, Machine, Number, OutputRequest, OutputStream, Slot, Value, loops,
 };
 
 const MAX_DEPTH: usize = 256;
@@ -21,7 +21,7 @@ pub(super) struct Caller {
     attempt_cleanup: Option<bpfman_shell_source::Span>,
     pub(super) deferred_base: usize,
     draining: Option<usize>,
-    returned: Value,
+    returned: Option<Value>,
     cleanup_failed: bool,
     prior_failure: Option<ExecutionError>,
     pending_retry: Option<super::polls::RetrySignal>,
@@ -88,7 +88,7 @@ impl Machine<'_> {
             attempt_cleanup: self.attempt_cleanup.take(),
             deferred_base: self.deferred.len(),
             draining: self.draining.take(),
-            returned: std::mem::replace(&mut self.returned, Value::Absent),
+            returned: self.returned.take(),
             cleanup_failed: std::mem::take(&mut self.local_cleanup_failed),
             prior_failure: self.failure.take(),
             pending_retry: self.pending_retry.take(),
@@ -180,14 +180,13 @@ impl Machine<'_> {
                 self.assertion_result(cleanup_failed != expected_ok, required, text, &span);
             }
             CommandPurpose::Bind(dst) => {
-                let mut response = CommandResponse::success(returned);
-                response.exit_code = u8::from(cleanup_failed);
-                self.put(dst, Slot::Result(response));
+                self.put(
+                    dst,
+                    Slot::Result(BindResult::definition(returned, cleanup_failed)),
+                );
             }
             CommandPurpose::Thread { key, span } => {
-                let mut response = CommandResponse::success(returned);
-                response.exit_code = u8::from(cleanup_failed);
-                self.finish_thread(key, &span, response);
+                self.finish_thread(key, &span, BindResult::definition(returned, cleanup_failed));
             }
             CommandPurpose::Cleanup if cleanup_failed => self.cleanup_failed(),
             CommandPurpose::Cleanup => {}
@@ -272,7 +271,7 @@ impl Machine<'_> {
         self.draining = Some(base);
     }
 
-    fn restore_caller(&mut self, caller: Caller) -> (CommandPurpose, Value, bool) {
+    fn restore_caller(&mut self, caller: Caller) -> (CommandPurpose, Option<Value>, bool) {
         let returned = std::mem::replace(&mut self.returned, caller.returned);
         let cleanup_failed =
             std::mem::replace(&mut self.local_cleanup_failed, caller.cleanup_failed);

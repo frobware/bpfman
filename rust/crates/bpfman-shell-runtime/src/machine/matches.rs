@@ -66,7 +66,7 @@ impl Machine<'_> {
                 );
                 continue;
             }
-            let mut actual = match self.lookup_path(value.clone(), &entry.path) {
+            let mut actual = match self.lookup_path(value, &entry.path) {
                 Ok(Value::Absent) => {
                     report.record(&entry.span, format!("{path}: field is missing"));
                     continue;

@@ -695,3 +695,49 @@ print (jq 'tojson' $data)
 		assert.Equal(t, `{"items":[null],"n":null}`+"\n", stdout)
 	})
 }
+
+func TestScriptRun_DefinitionReturns(t *testing.T) {
+	t.Parallel()
+	checkDefinitionReturnsContract(t, runWholeProgramStdin)
+}
+
+func checkDefinitionReturnsContract(t *testing.T, run func(*testing.T, string) (string, string, error)) {
+	t.Helper()
+	_, stderr, err := run(t, `def absent() { return (jq empty null) }
+def explicit_null() { return null }
+def fallback() { let unused = 1 }
+let a <- absent
+let n <- explicit_null
+let f <- fallback
+assert $a.ok
+assert missing $a.value
+assert null $n.value
+assert $f.ok
+assert (jq 'has("value")' $f) == false
+guard ga <- absent
+guard gn <- explicit_null
+guard gf <- fallback
+assert missing $ga
+assert null $gn
+assert $gf.ok
+let ca <- foreach i in [1] { absent }
+let cn <- foreach i in [1] { explicit_null }
+let cf <- foreach i in [1] { fallback }
+assert missing $ca.results[0].value
+assert null $cn.results[0].value
+assert (jq 'has("value")' $cf.results[0]) == false
+assert null $ca.values[0]
+assert null $cn.values[0]
+assert $cf.values[0].ok
+guard gca <- foreach i in [1] { absent }
+guard gcn <- foreach i in [1] { explicit_null }
+guard gcf <- foreach i in [1] { fallback }
+assert null $gca[0]
+assert null $gcn[0]
+assert $gcf[0].ok
+def absent_from(x) { return (jq empty $x) }
+let threaded = "null" |> absent_from
+assert missing $threaded
+`)
+	require.NoError(t, err, stderr)
+}

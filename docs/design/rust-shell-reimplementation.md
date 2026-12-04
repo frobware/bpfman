@@ -158,7 +158,12 @@ isolated lexical frames. Matching return shapes propagate when every path
 returns, including through nested binds and collect producers. Disagreeing
 returns, possible fallthrough, and recursive inference without a proved shape
 stay open. Definitions without a return produce the ordinary command result
-shape. The job pass follows Go's name-based check for guarded native starts.
+shape. The runtime tracks whether a definition returned separately from the
+returned value. Guards and threads preserve an explicitly returned absence,
+and collect lists use a null slot while their outcomes omit the payload field.
+Variable and matcher paths borrow intermediate records, lists, and outcome
+payloads, and materialize only the selected field or element.
+The job pass follows Go's name-based check for guarded native starts.
 It recognizes waits, kills, and deferred cleanup, and treats direct returns
 from a definition as ownership transfers. Hoisted definitions shadow the
 native commands. The runtime still owns path-sensitive job cleanup. Lexical

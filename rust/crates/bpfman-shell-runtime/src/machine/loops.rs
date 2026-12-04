@@ -134,7 +134,7 @@ impl Machine<'_> {
     }
 
     pub(super) fn collect_result(&mut self, owner: LoopId, result: Temp) -> Result<(), String> {
-        let Some(Slot::Result(response)) = self.temps.get(result.0).and_then(Option::as_ref) else {
+        let Some(Slot::Result(result)) = self.temps.get(result.0).and_then(Option::as_ref) else {
             return Err(format!("expected command result at t{}", result.0));
         };
         let collection = self
@@ -143,15 +143,13 @@ impl Machine<'_> {
             .filter(|state| state.owner == owner)
             .and_then(|state| state.collection.as_mut())
             .ok_or("collecting loop owner is not active")?;
-        let outcome = Value::Outcome(Box::new(response.clone()));
+        let response = &result.response;
         if response.exit_code == 0 {
-            collection
-                .values
-                .push(if response.primary == Value::Absent {
-                    outcome.clone()
-                } else {
-                    response.primary.clone()
-                });
+            let value = result.primary();
+            collection.values.push(match value {
+                Value::Absent => Value::Null,
+                value => value,
+            });
         } else {
             collection.ok = false;
             if collection.mode == CollectMode::Guard {
@@ -161,7 +159,9 @@ impl Machine<'_> {
                 ));
             }
         }
-        collection.results.push(outcome);
+        collection
+            .results
+            .push(Value::Outcome(Box::new(response.clone())));
         self.advance_loop(owner, false)
     }
 }

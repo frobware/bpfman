@@ -265,7 +265,7 @@ pub fn execute_with_trace(
         draining: None,
         unit: None,
         callers: Vec::new(),
-        returned: Value::Absent,
+        returned: None,
         local_cleanup_failed: false,
         failure: None,
         exit_code: 0,
@@ -336,7 +336,51 @@ impl Argv {
 enum Slot {
     Value(Value),
     Args(Argv),
-    Result(CommandResponse),
+    Result(BindResult),
+}
+
+struct BindResult {
+    response: CommandResponse,
+    explicit_return: bool,
+}
+
+impl BindResult {
+    fn command(response: CommandResponse) -> Self {
+        Self {
+            response,
+            explicit_return: false,
+        }
+    }
+
+    fn definition(returned: Option<Value>, cleanup_failed: bool) -> Self {
+        Self {
+            explicit_return: returned.is_some(),
+            response: CommandResponse {
+                exit_code: u8::from(cleanup_failed),
+                ..CommandResponse::success(returned.unwrap_or(Value::Absent))
+            },
+        }
+    }
+
+    fn uses_fallback_envelope(&self) -> bool {
+        !self.explicit_return && self.response.primary == Value::Absent
+    }
+
+    fn primary(&self) -> Value {
+        if self.uses_fallback_envelope() {
+            Value::Outcome(Box::new(self.response.clone()))
+        } else {
+            self.response.primary.clone()
+        }
+    }
+
+    fn into_primary(self) -> Value {
+        if self.uses_fallback_envelope() {
+            Value::Outcome(Box::new(self.response))
+        } else {
+            self.response.primary
+        }
+    }
 }
 
 enum CommandPurpose {
@@ -373,7 +417,7 @@ struct Machine<'a> {
     draining: Option<usize>,
     unit: Option<usize>,
     callers: Vec<calls::Caller>,
-    returned: Value,
+    returned: Option<Value>,
     local_cleanup_failed: bool,
     failure: Option<ExecutionError>,
     exit_code: u8,
@@ -623,9 +667,11 @@ impl<'a> Machine<'a> {
                         self.error(span, message);
                     }
                 }
-                CommandPurpose::Bind(dst) => self.put(dst, Slot::Result(response)),
+                CommandPurpose::Bind(dst) => {
+                    self.put(dst, Slot::Result(BindResult::command(response)))
+                }
                 CommandPurpose::Thread { key, span } => {
-                    self.finish_thread(key, &span, response);
+                    self.finish_thread(key, &span, BindResult::command(response));
                 }
                 CommandPurpose::Assertion {
                     expected_ok,
@@ -847,20 +893,17 @@ impl<'a> Machine<'a> {
                 target,
                 policy,
             } => {
-                let Some(Slot::Result(response)) = self.temps.get(src.0).and_then(Option::as_ref)
+                let Some(Slot::Result(result)) = self.temps.get(src.0).and_then(Option::as_ref)
                 else {
                     return Err(format!("expected command result at t{}", src.0).into());
                 };
+                let response = &result.response;
                 match policy {
                     ir::BindPolicy::Capture => {
                         self.bind(target, Value::Outcome(Box::new(response.clone())))?
                     }
                     ir::BindPolicy::Guard { .. } if response.exit_code == 0 => {
-                        let value = if response.primary == Value::Absent {
-                            Value::Outcome(Box::new(response.clone()))
-                        } else {
-                            response.primary.clone()
-                        };
+                        let value = result.primary();
                         self.bind(target, value)?;
                     }
                     ir::BindPolicy::Guard { on_failure } if response.exit_code != 0 => {
@@ -937,12 +980,8 @@ impl<'a> Machine<'a> {
         })
     }
 
-    fn finish_thread(
-        &mut self,
-        key: *const ir::Expression,
-        span: &Span,
-        response: CommandResponse,
-    ) {
+    fn finish_thread(&mut self, key: *const ir::Expression, span: &Span, result: BindResult) {
+        let response = &result.response;
         if response.exit_code != 0 {
             let mut message = format!("thread: command failed (exit {})", response.exit_code);
             if !response.stderr.is_empty() {
@@ -953,12 +992,8 @@ impl<'a> Machine<'a> {
             self.error(span, message);
             return;
         }
-        let value = if response.primary == Value::Absent {
-            Value::Outcome(Box::new(response))
-        } else {
-            response.primary
-        };
-        self.expression_observations.insert(key, value);
+        self.expression_observations
+            .insert(key, result.into_primary());
     }
 
     fn report(&mut self, span: &Span, message: String) {
@@ -1014,7 +1049,7 @@ impl<'a> Machine<'a> {
             Terminator::ReturnValue { src, epilogue } => {
                 let value = self.value(src)?.clone();
                 self.trace_value(&terminator.span, "return ".to_owned(), &value);
-                self.returned = value;
+                self.returned = Some(value);
                 let caller = self
                     .callers
                     .last()
@@ -1253,7 +1288,6 @@ impl<'a> Machine<'a> {
             .iter()
             .rev()
             .find_map(|frame| frame.get(&variable.name))
-            .cloned()
             .ok_or_else(|| format!("undefined variable: {}", variable.name))?;
         let value = self.lookup_path(value, &variable.path)?;
         if value == Value::Absent && !soft && !variable.path.is_empty() {
@@ -1266,7 +1300,7 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn lookup_path(&self, mut value: Value, mut path: &str) -> Result<Value, String> {
+    fn lookup_path(&self, mut value: &Value, mut path: &str) -> Result<Value, String> {
         let find = |name: &str| self.frames.iter().rev().find_map(|frame| frame.get(name));
         while !path.is_empty() {
             path = path.strip_prefix('.').unwrap_or(path);
@@ -1292,21 +1326,34 @@ impl<'a> Machine<'a> {
                 };
                 let length = items.len();
                 value = items
-                    .into_iter()
-                    .nth(index)
+                    .get(index)
                     .ok_or_else(|| format!("index {index} out of range (length {length})"))?;
                 path = rest;
             } else {
                 let boundary = path.find(['.', '[']).unwrap_or(path.len());
                 let (field, rest) = path.split_at(boundary);
-                value = field_value(value, field)?;
+                value = match value {
+                    Value::Outcome(outcome) if field == "value" => &outcome.primary,
+                    Value::Outcome(outcome) => {
+                        let field = outcome_field(outcome, field)?;
+                        if rest.is_empty() || field == Value::Absent {
+                            return Ok(field);
+                        }
+                        return self.lookup_path(&field, rest);
+                    }
+                    value => value
+                        .record_fields()
+                        .ok_or_else(|| format!("cannot access field {field:?}"))?
+                        .get(field)
+                        .unwrap_or(&Value::Absent),
+                };
                 path = rest;
             }
-            if value == Value::Absent {
+            if *value == Value::Absent {
                 return Ok(Value::Absent);
             }
         }
-        Ok(value)
+        Ok(value.clone())
     }
 }
 
@@ -1331,19 +1378,6 @@ fn is_empty(value: &Value) -> bool {
         Value::List(values) => values.is_empty(),
         Value::Record(fields) | Value::BpfmanRecord { fields, .. } => fields.is_empty(),
         _ => false,
-    }
-}
-
-fn field_value(value: Value, field: &str) -> Result<Value, String> {
-    match value {
-        Value::Outcome(outcome) => outcome_field(&outcome, field),
-        Value::Record(mut fields) | Value::BpfmanRecord { mut fields, .. } => {
-            Ok(fields.remove(field).unwrap_or(Value::Absent))
-        }
-        value => value
-            .record_fields()
-            .map(|fields| fields.get(field).cloned().unwrap_or(Value::Absent))
-            .ok_or_else(|| format!("cannot access field {field:?}")),
     }
 }
 
