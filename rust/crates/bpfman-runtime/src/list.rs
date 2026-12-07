@@ -4,7 +4,7 @@ use bpfman_core::ProgramFilter;
 use bpfman_model::StoredProgramSummary;
 use bpfman_store::{OpenStore, ProgramReader};
 
-use crate::{Bpfman, Error, error::store_error};
+use crate::{Bpfman, Error};
 
 impl<S: OpenStore, K> Bpfman<S, K> {
     /// Read managed summaries without kernel observations or the writer lock.
@@ -20,8 +20,11 @@ impl<S: OpenStore, K> Bpfman<S, K> {
         cancellation: &crate::Cancellation,
     ) -> Result<Vec<StoredProgramSummary>, Error> {
         cancellation.check()?;
-        let mut reader = self.store.reader();
-        let programs = reader.read_programs().map_err(store_error)?;
+        let programs = self.store.read(
+            self.lock_timeout,
+            cancellation,
+            ProgramReader::read_programs,
+        )?;
 
         cancellation.check()?;
 

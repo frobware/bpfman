@@ -1,6 +1,6 @@
 //! Adapter for Go's SQLite schema, version 3.
 //!
-//! Creation publishes missing databases but never migrates existing ones.
+//! Writers publish missing databases atomically and upgrade older schemas in place.
 //! Queries remain read-only; load persistence uses a separate atomic write API.
 //! Reads return domain observations; selection policy
 //! remains in bpfman-core.

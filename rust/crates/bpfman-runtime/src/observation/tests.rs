@@ -63,7 +63,7 @@ fn fake(fault: Fault) -> Fake {
 
 #[test]
 fn load_and_get_keep_distinct_stats_and_pin_observations() {
-    for view in [View::Load, View::Get] {
+    for view in [View::Load, View::Get(std::time::Duration::ZERO)] {
         let mut effects = fake(Fault::None);
         let layout =
             RuntimeLayout::try_from(std::path::PathBuf::from("/tmp/runtime")).expect("layout");
@@ -97,7 +97,7 @@ fn load_and_get_keep_distinct_stats_and_pin_observations() {
                 assert!(result.maps[0].pin_path.is_none());
                 assert!(!result.maps[0].present);
             }
-            View::Get => {
+            View::Get(_) => {
                 assert_eq!(result.stats.expect("stats").runtime_ns, 0);
                 assert_eq!(
                     result.maps[0].pin_path.as_deref(),
@@ -121,7 +121,7 @@ fn disappearance_and_permission_failure_are_not_interchangeable() {
             sample::record(),
             Vec::new(),
             Vec::new(),
-            View::Get,
+            View::Get(std::time::Duration::ZERO),
         )
         .expect_err("failure");
         let expected = if matches!(fault, Fault::Missing) {
@@ -153,7 +153,7 @@ fn failed_map_is_omitted_without_inventing_attributes() {
         sample::record(),
         Vec::new(),
         Vec::new(),
-        View::Get,
+        View::Get(std::time::Duration::ZERO),
     )
     .expect("best effort map");
 

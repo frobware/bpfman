@@ -41,7 +41,7 @@ fn invalid_flags_are_rejected_before_opening_the_database() -> Result<(), Box<dy
 }
 
 #[test]
-fn implicit_sqlite_reopens_and_ignores_the_retired_store_environment()
+fn absent_runtime_reads_ignore_the_retired_store_environment()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     std::fs::write(directory.path().join("config.toml"), "")?;
@@ -74,8 +74,8 @@ fn implicit_sqlite_reopens_and_ignores_the_retired_store_environment()
     let programs: serde_json::Value = serde_json::from_slice(&initial.stdout)?;
     assert_eq!(programs["programs"], serde_json::json!([]));
 
-    let database = std::fs::read(directory.path().join("db/store.db"))?;
-    assert!(database.starts_with(b"SQLite format 3\0"));
+    assert!(!directory.path().join("db").exists());
+    assert!(!directory.path().join(".lock").exists());
 
     let reopened = command().output()?;
 
@@ -587,6 +587,12 @@ fn empty_dispatcher_listing_reopens_in_both_formats() -> Result<(), Box<dyn std:
 fn default_link_listing_reopens_without_the_writer_lock() -> Result<(), Box<dyn std::error::Error>>
 {
     let directory = tempfile::tempdir()?;
+    let layout = bpfman_fs::RuntimeLayout::try_from(directory.path().to_owned())?;
+    bpfman_runtime::ActiveStore::open(
+        bpfman_store_sqlite::Backend,
+        &layout,
+        std::time::Duration::from_secs(1),
+    )?;
     let initial = Command::new(env!("CARGO_BIN_EXE_bpfman"))
         .env(
             "BPFMAN_CONFIG",
@@ -654,6 +660,12 @@ fn default_link_listing_reopens_without_the_writer_lock() -> Result<(), Box<dyn 
 fn default_program_listing_reopens_without_the_writer_lock()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
+    let layout = bpfman_fs::RuntimeLayout::try_from(directory.path().to_owned())?;
+    bpfman_runtime::ActiveStore::open(
+        bpfman_store_sqlite::Backend,
+        &layout,
+        std::time::Duration::from_secs(1),
+    )?;
     let initial = Command::new(env!("CARGO_BIN_EXE_bpfman"))
         .env(
             "BPFMAN_CONFIG",
@@ -765,6 +777,36 @@ fn malformed_default_program_listing_does_not_create_runtime()
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(output.stdout.is_empty());
+        assert!(!runtime.exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn absent_store_attachment_filters_exclude_kernel_only_programs()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let runtime = directory.path().join("absent");
+    for filter in ["--attached", "--unattached"] {
+        let output = run(&[
+            "--runtime-dir",
+            runtime.to_str().ok_or("runtime path")?,
+            "program",
+            "list",
+            "--all",
+            filter,
+            "-o",
+            "json",
+        ])?;
+        assert!(
+            output.status.success(),
+            "{filter}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output.stdout)?,
+            serde_json::json!({"programs": []})
+        );
         assert!(!runtime.exists());
     }
     Ok(())

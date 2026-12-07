@@ -95,6 +95,32 @@ impl DispatcherKind {
 }
 
 impl DispatcherCommand {
+    pub(crate) fn without_database(self) -> Result<(), crate::error::Error> {
+        match self {
+            Self::Get {
+                kind,
+                nsid,
+                ifindex,
+                ..
+            } => {
+                let name = match kind {
+                    DispatcherKind::Xdp => "xdp",
+                    DispatcherKind::TcIngress => "tc-ingress",
+                    DispatcherKind::TcEgress => "tc-egress",
+                };
+                Err(
+                    anyhow::anyhow!("dispatcher ({name}, {nsid}, {ifindex}): record not found")
+                        .into(),
+                )
+            }
+            Self::List(args) => {
+                crate::output::dispatchers(&mut std::io::stdout().lock(), &[], &[], args.output)?;
+                Ok(())
+            }
+            _ => unreachable!("only dispatcher reads handle an absent database"),
+        }
+    }
+
     pub(crate) fn execute<S, K>(
         self,
         app: &bpfman_runtime::Bpfman<S, K>,
@@ -139,15 +165,20 @@ impl DispatcherCommand {
                 output,
             } => {
                 if let Some(direction) = kind.direction() {
-                    let snapshot = app.get_tc_dispatcher(bpfman_model::TcKey {
-                        nsid,
-                        ifindex,
-                        direction,
-                    })?;
+                    let snapshot = app.get_tc_dispatcher_with_cancellation(
+                        bpfman_model::TcKey {
+                            nsid,
+                            ifindex,
+                            direction,
+                        },
+                        cancellation,
+                    )?;
                     crate::output::tc_dispatcher(&mut std::io::stdout().lock(), &snapshot, output)?;
                 } else {
-                    let snapshot =
-                        app.get_xdp_dispatcher(bpfman_model::XdpKey { nsid, ifindex })?;
+                    let snapshot = app.get_xdp_dispatcher_with_cancellation(
+                        bpfman_model::XdpKey { nsid, ifindex },
+                        cancellation,
+                    )?;
                     crate::output::dispatcher(&mut std::io::stdout().lock(), &snapshot, output)?;
                 }
             }
@@ -158,7 +189,7 @@ impl DispatcherCommand {
                 output,
             }) => {
                 let snapshots: Vec<_> = app
-                    .list_xdp_dispatchers()?
+                    .list_xdp_dispatchers_with_cancellation(cancellation)?
                     .into_iter()
                     .filter(|s| {
                         s.members().first().is_some_and(|m| {
@@ -169,7 +200,7 @@ impl DispatcherCommand {
                     })
                     .collect();
                 let tc: Vec<_> = app
-                    .list_tc_dispatchers()?
+                    .list_tc_dispatchers_with_cancellation(cancellation)?
                     .into_iter()
                     .filter(|s| {
                         s.members().first().is_some_and(|m| {

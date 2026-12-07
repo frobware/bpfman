@@ -451,18 +451,23 @@ where
     ) -> Result<Vec<StoredLink>, LinkCause> {
         use bpfman_store::{LinkReader, ProgramReader};
         check(cancellation)?;
-        let mut reader = self.store.reader();
         let programs = if filter.program.is_some() {
-            let observed = reader.read_programs();
+            let observed = self.store.read(
+                self.lock_timeout,
+                cancellation,
+                ProgramReader::read_programs,
+            );
             check(cancellation)?;
             observed?
         } else {
             Vec::new()
         };
-        let records = match filter.program_id {
-            Some(id) => reader.read_links_by_program(id),
-            None => reader.read_links(),
-        };
+        let records = self.store.read(self.lock_timeout, cancellation, |reader| {
+            match filter.program_id {
+                Some(id) => reader.read_links_by_program(id),
+                None => reader.read_links(),
+            }
+        });
         check(cancellation)?;
         let selected = bpfman_core::list_links(records?, programs, filter);
         check(cancellation)?;

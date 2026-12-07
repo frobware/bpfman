@@ -633,17 +633,38 @@ where
 {
     /// List complete supported dispatchers from one store snapshot, without the writer lock.
     pub fn list_xdp_dispatchers(&self) -> Result<Vec<XdpDispatcherSnapshot>, LinkCause> {
+        self.list_xdp_dispatchers_with_cancellation(&Cancellation::new())
+    }
+
+    /// List dispatchers with cancellable schema-upgrade lock waiting.
+    pub fn list_xdp_dispatchers_with_cancellation(
+        &self,
+        cancellation: &Cancellation,
+    ) -> Result<Vec<XdpDispatcherSnapshot>, LinkCause> {
         self.store
-            .reader()
-            .read_xdp_dispatchers()
+            .read(
+                self.lock_timeout,
+                cancellation,
+                XdpDispatcherReader::read_xdp_dispatchers,
+            )
             .map_err(Into::into)
     }
 
     /// Read a complete dispatcher snapshot without acquiring the writer lock.
     pub fn get_xdp_dispatcher(&self, key: XdpKey) -> Result<XdpDispatcherSnapshot, LinkCause> {
+        self.get_xdp_dispatcher_with_cancellation(key, &Cancellation::new())
+    }
+
+    /// Read one dispatcher with cancellable schema-upgrade lock waiting.
+    pub fn get_xdp_dispatcher_with_cancellation(
+        &self,
+        key: XdpKey,
+        cancellation: &Cancellation,
+    ) -> Result<XdpDispatcherSnapshot, LinkCause> {
         self.store
-            .reader()
-            .read_xdp_dispatcher(key)?
+            .read(self.lock_timeout, cancellation, |reader| {
+                reader.read_xdp_dispatcher(key)
+            })?
             .ok_or_else(|| Cause::NotFound.into())
     }
 }

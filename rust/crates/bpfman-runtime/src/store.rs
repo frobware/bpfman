@@ -25,7 +25,18 @@ impl<S: OpenStore> ActiveStore<S> {
         self.reader.clone()
     }
 
-    /// Open the selected backend once at startup, creating state only if absent.
+    pub(super) fn read<T>(
+        &self,
+        timeout: Duration,
+        cancellation: &crate::Cancellation,
+        mut operation: impl FnMut(&mut S::Reader) -> Result<T, bpfman_store::Error>,
+    ) -> Result<T, Error> {
+        read_after_upgrade(&self.runtime, timeout, cancellation, || {
+            operation(&mut self.reader())
+        })
+    }
+
+    /// Open the selected backend for mutations, initializing or upgrading under writer authority.
     pub fn open(backend: S, layout: &RuntimeLayout, timeout: Duration) -> Result<Self, Error> {
         Self::open_with_cancellation(backend, layout, timeout, &crate::Cancellation::new())
     }
@@ -49,22 +60,7 @@ impl<S: OpenStore> ActiveStore<S> {
 
         cancellation.check()?;
 
-        let reader = match backend.open_reader(&runtime).map_err(store_error)? {
-            Some(reader) => reader,
-            None => runtime
-                .with_writer(
-                    AcquireOptions {
-                        timeout,
-                        cancelled: Some(cancellation.flag()),
-                    },
-                    |writer| {
-                        cancellation.check()?;
-                        backend.open(&writer).map_err(store_error)
-                    },
-                )
-                .map_err(filesystem_error)??,
-        };
-
+        let reader = open_writer(&backend, &runtime, timeout, cancellation)?;
         cancellation.check()?;
 
         Ok(Self {
@@ -73,6 +69,82 @@ impl<S: OpenStore> ActiveStore<S> {
             runtime,
         })
     }
+
+    /// Admit an existing store for read commands. Only an older schema can
+    /// require waiting for a writer. Absence leaves the runtime untouched.
+    pub fn open_existing(
+        backend: S,
+        layout: &RuntimeLayout,
+        timeout: Duration,
+        cancellation: &crate::Cancellation,
+    ) -> Result<Option<Self>, Error> {
+        cancellation.check()?;
+        let Some(runtime) =
+            RuntimeDirectory::open_existing(layout.clone()).map_err(filesystem_error)?
+        else {
+            return Ok(None);
+        };
+        let reader = read_after_upgrade(&runtime, timeout, cancellation, || {
+            backend.open_reader(&runtime)
+        })?;
+        cancellation.check()?;
+        Ok(reader.map(|reader| Self {
+            backend,
+            reader,
+            runtime,
+        }))
+    }
+}
+
+fn upgrade_required(error: &bpfman_store::Error) -> bool {
+    error.kind() == bpfman_store::ErrorKind::UpgradeRequired
+}
+
+fn read_after_upgrade<T>(
+    runtime: &RuntimeDirectory,
+    timeout: Duration,
+    cancellation: &crate::Cancellation,
+    mut read: impl FnMut() -> Result<T, bpfman_store::Error>,
+) -> Result<T, Error> {
+    cancellation.check()?;
+    match read() {
+        Err(error) if upgrade_required(&error) => {
+            tracing::debug!("waiting to recheck database schema");
+            runtime
+                .after_writer(
+                    AcquireOptions {
+                        timeout,
+                        cancelled: Some(cancellation.flag()),
+                    },
+                    || {
+                        cancellation.check()?;
+                        read().map_err(store_error)
+                    },
+                )
+                .map_err(filesystem_error)?
+        }
+        result => result.map_err(store_error),
+    }
+}
+
+fn open_writer<S: OpenStore>(
+    backend: &S,
+    runtime: &RuntimeDirectory,
+    timeout: Duration,
+    cancellation: &crate::Cancellation,
+) -> Result<S::Reader, Error> {
+    runtime
+        .with_writer(
+            AcquireOptions {
+                timeout,
+                cancelled: Some(cancellation.flag()),
+            },
+            |writer| {
+                cancellation.check()?;
+                backend.open(&writer).map_err(store_error)
+            },
+        )
+        .map_err(filesystem_error)?
 }
 
 impl<S: OpenStore> ActiveStore<S> {

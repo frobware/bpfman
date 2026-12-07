@@ -45,6 +45,7 @@ mod list;
 mod load;
 mod load_error;
 mod observation;
+pub use observation::list_unmanaged_programs;
 mod store;
 mod unload;
 mod unload_error;

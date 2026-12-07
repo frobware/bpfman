@@ -160,6 +160,20 @@ fn first_run_creates_go_compatible_state_and_lists_nothing()
     let runtime = directory.path().join("new/runtime");
     let database = runtime.join("db/store.db");
 
+    let initialize = Command::new(env!("CARGO_BIN_EXE_bpfman"))
+        .env(
+            "BPFMAN_CONFIG",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/cli.toml"),
+        )
+        .env("BPFMAN_RUNTIME_DIR", &runtime)
+        .args(["program", "unload", "42", "--ignore-missing"])
+        .output()?;
+    assert!(
+        initialize.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initialize.stderr)
+    );
+
     for _ in 0..2 {
         let output = Command::new(env!("CARGO_BIN_EXE_bpfman"))
             .env(
@@ -224,7 +238,7 @@ fn startup_waits_for_writer_lock_before_creating_database() -> Result<(), Box<dy
                 command
                     .env("BPFMAN_RUNTIME_DIR", runtime)
                     .env_remove("BPFMAN_LOCK_TIMEOUT")
-                    .args(["program", "list"]);
+                    .args(["program", "unload", "42", "--ignore-missing"]);
 
                 if via_environment {
                     command.env("BPFMAN_LOCK_TIMEOUT", "25ms");
@@ -257,7 +271,12 @@ fn concurrent_first_runs_observe_only_a_complete_database() -> Result<(), Box<dy
     let runtime = directory.path().join("new-runtime");
     let mut children = Vec::new();
 
-    for _ in 0..8 {
+    for index in 0..8 {
+        let command = if index % 2 == 0 {
+            &["program", "list"][..]
+        } else {
+            &["program", "unload", "42", "--ignore-missing"][..]
+        };
         children.push(
             Command::new(env!("CARGO_BIN_EXE_bpfman"))
                 .env(
@@ -265,7 +284,8 @@ fn concurrent_first_runs_observe_only_a_complete_database() -> Result<(), Box<dy
                     concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/cli.toml"),
                 )
                 .env("BPFMAN_RUNTIME_DIR", &runtime)
-                .args(["program", "list", "--lock-timeout", "5s"])
+                .args(command)
+                .args(["--lock-timeout", "5s"])
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .spawn()?,

@@ -1,11 +1,12 @@
 //! Atomic link intent/finalisation. No kernel lifetime decisions belong here.
 
+use crate::open::write_connection as connection;
 use crate::{Backend, LinkReceipt, Store, error::Failure, open, queries};
 use bpfman_core::EffectFailure;
 use bpfman_fs::{RuntimeIdentity, RuntimeWriter};
 use bpfman_model::{LinkDetails, LinkState, StoredLink};
 use bpfman_store::{Error, LinkObservation, LinkReader, LinkStore, PendingTracepoint};
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
 use std::{
     num::{NonZeroU32, NonZeroU64},
     os::unix::fs::MetadataExt,
@@ -22,18 +23,6 @@ fn database_identity(writer: &RuntimeWriter<'_>) -> Result<(u64, u64), Failure> 
     let meta = std::fs::metadata(&path).map_err(|source| Failure::Filesystem { path, source })?;
 
     Ok((meta.dev(), meta.ino()))
-}
-
-#[tracing::instrument(name = "store.connection.open_writer", level = "debug", skip_all, err)]
-fn connection(writer: &RuntimeWriter<'_>) -> Result<Connection, Failure> {
-    let connection =
-        Connection::open_with_flags(writer.database_path(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    connection.busy_timeout(std::time::Duration::from_secs(5))?;
-    connection.pragma_update(None, "foreign_keys", true)?;
-    open::require_supported(open::schema_version(&connection)?)?;
-    connection.pragma_update(None, "journal_mode", "WAL")?;
-
-    Ok(connection)
 }
 
 fn decode(row: &queries::StoredLinkRow) -> Result<StoredLink, Failure> {

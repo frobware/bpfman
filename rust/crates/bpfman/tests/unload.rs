@@ -74,6 +74,7 @@ fn missing_program_is_an_error_and_leaves_the_initialized_store_empty()
 fn noncanonical_stored_state_is_unchanged() -> Result<(), Box<dyn std::error::Error>> {
     let db = support::database()?;
     support::seed(&db)?;
+    db.connection.pragma_update(None, "journal_mode", "WAL")?;
     let before = std::fs::read(&db.path)?;
 
     for (id, ignore) in [("42", false), ("7", false), ("42", true), ("7", true)] {

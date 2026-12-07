@@ -1,11 +1,16 @@
-use std::{io, path::Path};
+use std::{
+    fs::OpenOptions,
+    io,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::Path,
+};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 use crate::{Error, error::Failure};
 
 // Go remains the schema authority. These files contain plain SQL plus Goose
-// comment directives; only the Up section is executed for a fresh database.
+// comment directives; execute each Up section in its own transaction.
 const MIGRATIONS: [(i64, &str); 3] = [
     (
         1,
@@ -82,39 +87,76 @@ fn create(path: &Path, migrations: &[(i64, &str)]) -> Result<(), Failure> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let temporary = tempfile::NamedTempFile::new_in(parent).map_err(filesystem)?;
-    let mut connection = Connection::open(temporary.path())?;
-    connection.pragma_update(None, "journal_mode", "WAL")?;
-    let tx = connection.transaction()?;
-
-    // Goose creates its own migration history separately from application SQL.
-    tx.execute_batch(
-        "CREATE TABLE goose_db_version (
-             id INTEGER PRIMARY KEY AUTOINCREMENT,
-             version_id INTEGER NOT NULL, is_applied INTEGER NOT NULL,
-             tstamp TIMESTAMP DEFAULT (datetime('now'))
-         );",
-    )?;
-
-    crate::queries::record_schema_version(&tx, 0)?;
-
-    for &(version, sql) in migrations {
-        let up = sql.split_once("-- +goose Down").map_or(sql, |(up, _)| up);
-        tx.execute_batch(up)?;
-        crate::queries::record_schema_version(&tx, version)?;
-    }
-
-    tx.commit()?;
+    let temporary = staging_directory(parent).map_err(filesystem)?;
+    let staged = temporary.path().join("store.db");
+    // The staged inode keeps its permissions when published. Close its raw
+    // descriptor before SQLite opens the file and takes advisory locks.
+    drop(
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&staged)
+            .map_err(filesystem)?,
+    );
+    let mut connection = Connection::open_with_flags(&staged, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    crate::queries::set_full_synchronous(&connection)?;
+    crate::queries::enable_foreign_keys(&connection)?;
+    migrate(&mut connection, migrations)?;
+    crate::queries::checkpoint_staged(&connection)?;
     connection
         .close()
         .map_err(|(_, error)| Failure::Sqlite(error))?;
-    temporary.as_file().sync_all().map_err(filesystem)?;
 
-    match temporary.persist_noclobber(path) {
-        Ok(_) => Ok(()),
-        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(filesystem(error.error)),
+    let directory = std::fs::File::open(parent).map_err(filesystem)?;
+    std::fs::hard_link(staged, path).map_err(filesystem)?;
+    directory.sync_all().map_err(filesystem)
+}
+
+fn staging_directory(parent: &Path) -> io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix(".store-init-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)
+}
+
+pub(super) fn migrate_existing(writer: &bpfman_fs::RuntimeWriter<'_>) -> Result<(), Failure> {
+    let mut connection = crate::open::existing_write_connection(writer)?;
+    // Admit numbered schemas or the recognized legacy schema before a missing
+    // migration table can be initialized.
+    crate::open::schema_version(&connection)?;
+    migrate(&mut connection, &MIGRATIONS)
+}
+
+fn migrate(connection: &mut Connection, migrations: &[(i64, &str)]) -> Result<(), Failure> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let versions = crate::queries::migration_history(&tx)?;
+    let current = versions
+        .iter()
+        .copied()
+        .max()
+        .ok_or(Failure::EmptyMigrationHistory)?;
+    if current > crate::SCHEMA_VERSION {
+        return Err(Failure::UnsupportedSchema { found: current });
     }
+    if let Some(&(version, _)) = migrations
+        .iter()
+        .find(|(version, _)| *version < current && !versions.contains(version))
+    {
+        return Err(Failure::MissingMigration { version, current });
+    }
+    tx.commit()?;
+    crate::queries::enable_wal(connection)?;
+
+    for &(version, sql) in migrations.iter().filter(|(version, _)| *version > current) {
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let up = sql.split_once("-- +goose Down").map_or(sql, |(up, _)| up);
+        // Rusqlite prepares each statement in the embedded migration in order.
+        tx.execute_batch(up)?;
+        crate::queries::record_schema_version(&tx, version)?;
+        tx.commit()?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -136,6 +178,27 @@ mod tests {
         assert_eq!(error.kind(), crate::ErrorKind::Unavailable);
         assert_eq!(std::fs::read(parent)?, b"preserve me");
 
+        Ok(())
+    }
+
+    #[test]
+    fn staging_directory_is_owner_only() -> Result<(), Box<dyn std::error::Error>> {
+        let parent = tempfile::tempdir()?;
+        let staging = staging_directory(parent.path())?;
+        assert_eq!(
+            std::fs::metadata(staging.path())?.permissions().mode() & 0o777,
+            0o700
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn published_database_is_owner_only() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("store.db");
+        create(&path, &MIGRATIONS)?;
+
+        assert_eq!(std::fs::metadata(path)?.permissions().mode() & 0o777, 0o600);
         Ok(())
     }
 

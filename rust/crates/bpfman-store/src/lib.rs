@@ -36,11 +36,12 @@ pub trait OpenStore {
     type Reader: ProgramReader + Clone + Send + Sync;
 
     /// Open existing state without acquiring the runtime writer lock or creating
-    /// application state. Only absence returns None; invalid or inaccessible state fails.
+    /// application state. Only absence returns None. An older schema reports
+    /// `ErrorKind::UpgradeRequired` for callers that can wait for the writer.
     /// Independent readers may run concurrently with the single writer.
     fn open_reader(&self, runtime: &RuntimeDirectory) -> Result<Option<Self::Reader>, Error>;
 
-    /// Observe and open in the same writer scope. Never migrate implicitly.
+    /// Create or upgrade state as needed in the same runtime writer scope.
     fn open(&self, writer: &RuntimeWriter<'_>) -> Result<Self::Reader, Error>;
 }
 

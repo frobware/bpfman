@@ -8,10 +8,12 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	sqlite3 "github.com/mattn/go-sqlite3"
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/database"
 	"github.com/stretchr/testify/require"
@@ -307,4 +309,65 @@ func TestReadStoreRejectsLegacyMarkerWithoutBaseline(t *testing.T) {
 	require.Nil(t, store)
 	require.ErrorIs(t, err, ErrSchemaVersionMismatch)
 	require.NotErrorIs(t, err, ErrSchemaUpgradeRequired)
+}
+
+func TestMutableOpenRejectsUnknownUnversionedDatabase(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "store.db")
+	db := openRaw(t, path)
+	_, err := db.ExecContext(ctx, "CREATE TABLE unrelated (id INTEGER PRIMARY KEY); INSERT INTO unrelated VALUES (42)")
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.ErrorIs(t, openStore(ctx, path, filepath.Join(dir, ".lock")), ErrSchemaVersionMismatch)
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
+
+func TestMutableOpenRecoversHotRollbackJournal(t *testing.T) {
+	ctx := context.Background()
+	if path := os.Getenv("BPFMAN_TEST_CRASH_DATABASE"); path != "" {
+		db := openRaw(t, path)
+		tx, err := db.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		_, err = tx.ExecContext(ctx, "PRAGMA cache_size = 1; UPDATE map_sets SET pin_path = printf('%01048576d', 1)")
+		require.NoError(t, err)
+		// Simulate an interrupted writer without running SQLite cleanup.
+		os.Exit(0)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "store.db")
+	lockPath := filepath.Join(dir, ".lock")
+	require.NoError(t, openStore(ctx, path, lockPath))
+	db := openRaw(t, path)
+	var mode string
+	require.NoError(t, db.QueryRowContext(ctx, "PRAGMA journal_mode = DELETE").Scan(&mode))
+	require.Equal(t, "delete", mode)
+	_, err := db.ExecContext(ctx, "INSERT INTO map_sets(id, pin_path, created_at) VALUES (1, '/original', 'now')")
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	child := exec.Command(os.Args[0], "-test.run=^TestMutableOpenRecoversHotRollbackJournal$")
+	child.Env = append(os.Environ(), "BPFMAN_TEST_CRASH_DATABASE="+path)
+	output, err := child.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+
+	reader, err := OpenExistingStore(ctx, path, discardLogger())
+	require.Nil(t, reader)
+	var sqliteErr sqlite3.Error
+	require.ErrorAs(t, err, &sqliteErr)
+	require.Equal(t, sqlite3.ErrReadonlyRollback, sqliteErr.ExtendedCode)
+
+	require.NoError(t, openStore(ctx, path, lockPath))
+	restored := openRaw(t, path)
+	var pin string
+	require.NoError(t, restored.QueryRowContext(ctx, "SELECT pin_path FROM map_sets WHERE id = 1").Scan(&pin))
+	require.Equal(t, "/original", pin)
 }

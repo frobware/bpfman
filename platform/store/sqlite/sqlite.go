@@ -316,6 +316,23 @@ func newFileStoreAttempt(
 		return nil, fmt.Errorf("inspect database file: %w", err)
 	}
 
+	if !fresh {
+		// Recover any hot rollback journal under the runtime writer lock.
+		// WAL is configured only after the existing schema has been admitted.
+		admission, err := openDatabaseFile(dbPath, admitExisting, busyTimeout)
+		if err != nil {
+			return nil, err
+		}
+		probe := &sqliteStore{reader: admission, logger: logger}
+		err = probe.readSnapshot(ctx, nil)
+		if errors.Is(err, ErrSchemaUpgradeRequired) {
+			err = nil
+		}
+		if err := errors.Join(err, admission.Close()); err != nil {
+			return nil, fmt.Errorf("admit existing database schema: %w", err)
+		}
+	}
+
 	db, err := openDatabaseFile(dbPath, writeExisting, busyTimeout)
 	if err != nil {
 		return nil, err
@@ -329,7 +346,7 @@ func newFileStoreAttempt(
 	if !fresh {
 		if err := s.migrate(ctx); err != nil {
 			s.Close()
-			return nil, fmt.Errorf("failed to migrate database: %w", err)
+			return nil, fmt.Errorf("open existing database schema: %w", err)
 		}
 	}
 

@@ -308,7 +308,8 @@ The architecture and compatibility goals are in
   the giant writer lock. Initialize missing state under that
   lock after rechecking absence. Preserve early request/ELF validation before
   initialization. All read-only operations, including combined store/kernel
-  observations, bypass the writer lock. Kernel and filesystem observations may
+  observations, bypass the writer lock at the current schema. An older schema
+  waits for the writer lock and retries once. Kernel and filesystem observations may
   change after the store snapshot; absence alone does not prove inconsistency.
 - Store initialization observations and policy execution share one writer-lock
   scope inside the backend. The core
@@ -342,8 +343,9 @@ The architecture and compatibility goals are in
   writer. Bootstrap does not imply bpffs or managed-object readiness.
 - Use the Go-created SQLite schema early. Runtime may create a missing
   database under the Go-compatible writer lock; store reads remain read-only.
-  Never repair or migrate existing state implicitly. Embed the actual Go
-  migration SQL with `include_str!` for creation and fixtures.
+  Upgrade older schemas in place under the runtime writer lock. Refuse newer
+  schemas and surface migration failures. Embed the actual Go migration SQL
+  with `include_str!` for creation, upgrades, and fixtures.
 - SQLite queries and DML use cached prepared statements behind private, typed
   query functions. Bind named parameters completely on every execution and decode
   columns by name into persistence row types before domain validation. Keep raw

@@ -17,10 +17,23 @@ pub(super) enum Failure {
     Filesystem(bpfman_fs::Error),
 }
 
+impl From<Error> for crate::LinkCause {
+    fn from(error: Error) -> Self {
+        use crate::link_error::Cause;
+        match error.source {
+            Failure::Cancelled => Cause::Cancelled.into(),
+            Failure::Store(error) => error.into(),
+            Failure::Filesystem(error) => error.into(),
+        }
+    }
+}
+
 pub(super) fn store_error(source: bpfman_store::Error) -> Error {
     let kind = match source.kind() {
         bpfman_store::ErrorKind::Unavailable => ErrorKind::Unavailable,
-        bpfman_store::ErrorKind::IncompatibleState => ErrorKind::IncompatibleState,
+        bpfman_store::ErrorKind::IncompatibleState | bpfman_store::ErrorKind::UpgradeRequired => {
+            ErrorKind::IncompatibleState
+        }
         bpfman_store::ErrorKind::Unsupported | bpfman_store::ErrorKind::InvalidData => {
             ErrorKind::InvalidState
         }

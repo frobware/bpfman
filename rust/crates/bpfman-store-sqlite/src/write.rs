@@ -9,7 +9,7 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bpfman_fs::RuntimeWriter;
 use bpfman_model::StoredProgramSummary;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::TransactionBehavior;
 
 /// Atomically insert a private map set and its loaded program. Existing rows
 /// are never overwritten. Failure means no successful commit was reported.
@@ -49,13 +49,7 @@ fn persist(writer: &RuntimeWriter<'_>, records: &[LoadRecord<'_>]) -> Result<(),
         return Ok(());
     }
 
-    let mut connection =
-        Connection::open_with_flags(writer.database_path(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    connection.busy_timeout(std::time::Duration::from_secs(5))?;
-    connection.pragma_update(None, "foreign_keys", true)?;
-    require_supported(schema_version(&connection)?)?;
-    connection.pragma_update(None, "journal_mode", "WAL")?;
-
+    let mut connection = crate::open::write_connection(writer)?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     require_supported(schema_version(&tx)?)?;
 

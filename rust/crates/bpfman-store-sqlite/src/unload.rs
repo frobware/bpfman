@@ -1,5 +1,6 @@
 //! Conditional forward deletion of committed state. No load rollback is reused.
 
+use crate::open::write_connection as connection;
 use crate::queries::UnloadRow as Snapshot;
 use crate::{
     Error, PrivateMapSet, ProgramRecord, UnloadRecord,
@@ -9,7 +10,7 @@ use crate::{
 };
 use bpfman_core::EffectFailure;
 use bpfman_fs::RuntimeWriter;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
 use std::num::NonZeroU32;
 
 pub(super) struct RecordEvidence {
@@ -146,18 +147,6 @@ impl UnloadRecord {
     pub fn into_parts(self) -> (ProgramRecord, PrivateMapSet) {
         (self.program, self.map_set)
     }
-}
-
-#[tracing::instrument(name = "store.connection.open_writer", level = "debug", skip_all, err)]
-fn connection(writer: &RuntimeWriter<'_>) -> Result<Connection, Failure> {
-    let connection =
-        Connection::open_with_flags(writer.database_path(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    connection.busy_timeout(std::time::Duration::from_secs(5))?;
-    connection.pragma_update(None, "foreign_keys", true)?;
-    require_supported(schema_version(&connection)?)?;
-    connection.pragma_update(None, "journal_mode", "WAL")?;
-
-    Ok(connection)
 }
 
 /// Delete exactly the previously observed program, rechecking scope atomically.

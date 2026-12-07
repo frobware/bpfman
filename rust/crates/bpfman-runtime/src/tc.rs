@@ -563,10 +563,21 @@ where
     pub fn list_tc_dispatchers(
         &self,
     ) -> Result<Vec<bpfman_model::TcDispatcherSnapshot>, LinkCause> {
+        self.list_tc_dispatchers_with_cancellation(&Cancellation::new())
+    }
+
+    /// List dispatchers with cancellable schema-upgrade lock waiting.
+    pub fn list_tc_dispatchers_with_cancellation(
+        &self,
+        cancellation: &Cancellation,
+    ) -> Result<Vec<bpfman_model::TcDispatcherSnapshot>, LinkCause> {
         use bpfman_store::LinkReader;
         self.store
-            .reader()
-            .read_tc_dispatchers()
+            .read(
+                self.lock_timeout,
+                cancellation,
+                LinkReader::read_tc_dispatchers,
+            )
             .map_err(Into::into)
     }
 
@@ -575,7 +586,16 @@ where
         &self,
         key: bpfman_model::TcKey,
     ) -> Result<bpfman_model::TcDispatcherSnapshot, LinkCause> {
-        self.list_tc_dispatchers()?
+        self.get_tc_dispatcher_with_cancellation(key, &Cancellation::new())
+    }
+
+    /// Read one dispatcher with cancellable schema-upgrade lock waiting.
+    pub fn get_tc_dispatcher_with_cancellation(
+        &self,
+        key: bpfman_model::TcKey,
+        cancellation: &Cancellation,
+    ) -> Result<bpfman_model::TcDispatcherSnapshot, LinkCause> {
+        self.list_tc_dispatchers_with_cancellation(cancellation)?
             .into_iter()
             .find(|s| s.members().first().is_some_and(|m| m.details.key == key))
             .ok_or_else(|| Cause::NotFound.into())

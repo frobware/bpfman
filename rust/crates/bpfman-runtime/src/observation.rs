@@ -30,6 +30,8 @@ pub(super) enum Failure {
     #[error(transparent)]
     Store(#[from] bpfman_store::Error),
     #[error(transparent)]
+    Admission(#[from] crate::Error),
+    #[error(transparent)]
     Filesystem(#[from] bpfman_fs::Error),
     #[error("observed runtime path is not UTF-8")]
     Path,
@@ -54,6 +56,9 @@ impl ObservationError {
     pub fn kind(&self) -> ObservationErrorKind {
         match self.cause {
             Failure::Cancelled => ObservationErrorKind::Cancelled,
+            Failure::Admission(ref error) if error.kind() == crate::ErrorKind::Cancelled => {
+                ObservationErrorKind::Cancelled
+            }
             Failure::Missing(_) => ObservationErrorKind::NotFound,
             Failure::KernelMissing { .. } => ObservationErrorKind::KernelMissing,
             Failure::Link(ref error) if error.kind() == crate::LinkErrorKind::Cancelled => {
@@ -67,7 +72,7 @@ impl ObservationError {
 #[derive(Clone, Copy)]
 pub(super) enum View {
     Load,
-    Get,
+    Get(std::time::Duration),
 }
 
 trait KernelObservations {
@@ -101,8 +106,14 @@ impl<K: bpfman_kernel::ProgramObservations> KernelObservations for Kernel<'_, K>
     }
 }
 
-fn records<S: OpenStore>(store: &ActiveStore<S>) -> Result<Vec<StoredProgram>, Failure> {
-    store.reader().read_records().map_err(Failure::from)
+fn records<S: OpenStore>(
+    store: &ActiveStore<S>,
+    timeout: std::time::Duration,
+    cancellation: &crate::Cancellation,
+) -> Result<Vec<StoredProgram>, Failure> {
+    store
+        .read(timeout, cancellation, ProgramReader::read_records)
+        .map_err(Failure::from)
 }
 
 fn path(path: std::path::PathBuf) -> Result<String, Failure> {
@@ -193,7 +204,7 @@ where
             &self.store,
             self.store.runtime(),
             id,
-            View::Get,
+            View::Get(self.lock_timeout),
             cancellation,
         )?;
         check(cancellation)?;
@@ -259,13 +270,18 @@ fn observe_cancellable<S: OpenStore, K: bpfman_kernel::ProgramObservations>(
     cancellation: &crate::Cancellation,
 ) -> Result<ObservedProgram, ObservationError> {
     check(cancellation)?;
-    let snapshot = store.reader().read_record(id).map_err(Failure::from)?;
+    let snapshot = match view {
+        View::Load => store.reader().read_record(id).map_err(Failure::from)?,
+        View::Get(timeout) => store
+            .read(timeout, cancellation, |reader| reader.read_record(id))
+            .map_err(Failure::from)?,
+    };
     check(cancellation)?;
     let snapshot = snapshot.ok_or(Failure::Missing(id))?;
     let record = snapshot.record;
     let pins = match view {
         View::Load => Vec::new(),
-        View::Get => kernel
+        View::Get(_) => kernel
             .map_pins(runtime, record.map_set)
             .map_err(Failure::from)?,
     };
@@ -302,7 +318,7 @@ fn build<K: KernelObservations>(
         };
         let (pin_path, present) = match view {
             View::Load => (None, false),
-            View::Get => match pins.iter().find(|pin| pin.id == map.id) {
+            View::Get(_) => match pins.iter().find(|pin| pin.id == map.id) {
                 Some(pin) => (Some(path(directory.join(&pin.name))?), true),
                 None if map.name.starts_with('.') => (None, false),
                 None => (Some(path(directory.join(&map.name))?), false),
@@ -323,7 +339,7 @@ fn build<K: KernelObservations>(
         kernel,
         stats: match view {
             View::Load => None,
-            View::Get => stats,
+            View::Get(_) => stats,
         },
         maps,
         map_used_by: users,
@@ -350,7 +366,10 @@ impl<S: OpenStore, K: bpfman_kernel::ProgramObservations> Bpfman<S, K> {
         cancellation: &crate::Cancellation,
     ) -> Result<Vec<ProgramEntry>, ObservationError> {
         check(cancellation)?;
-        let records = bpfman_core::select_records(records(&self.store)?, filter);
+        let records = bpfman_core::select_records(
+            records(&self.store, self.lock_timeout, cancellation)?,
+            filter,
+        );
 
         check(cancellation)?;
         entries(&mut CancellableKernel(&self.kernel, cancellation), records)
@@ -397,34 +416,56 @@ impl<S: OpenStore, K: bpfman_kernel::ProgramInventory> Bpfman<S, K> {
         cancellation: &crate::Cancellation,
     ) -> Result<Vec<bpfman_model::ProgramListEntry>, ObservationError> {
         check(cancellation)?;
-        let records = records(&self.store)?;
-        let mut kernel = Vec::new();
-        let mut previous = None;
-
-        loop {
-            check(cancellation)?;
-            let next = self.kernel.next_program_id(previous);
-            check(cancellation)?;
-            let Some(id) = next.map_err(Failure::from)? else {
-                break;
-            };
-            if previous.is_some_and(|previous| id <= previous) {
-                return Err(Failure::Inventory.into());
-            }
-            previous = Some(id);
-            let observed = self.kernel.program(id);
-            check(cancellation)?;
-            match observed {
-                Ok((program, _)) if program.id == id => kernel.push(program),
-                Ok(_) => return Err(Failure::Inventory.into()),
-                Err(error) if error.kind() == bpfman_kernel::ErrorKind::Missing => {}
-                Err(error) => return Err(Failure::from(error).into()),
-            }
-        }
-
-        check(cancellation)?;
-        Ok(bpfman_core::list_program_entries(records, kernel, filter))
+        inventory_entries(
+            &self.kernel,
+            records(&self.store, self.lock_timeout, cancellation)?,
+            filter,
+            cancellation,
+        )
     }
+}
+
+/// List kernel-only programs for a runtime whose store has not been created.
+pub fn list_unmanaged_programs(
+    kernel: &impl bpfman_kernel::ProgramInventory,
+    filter: &bpfman_core::ProgramFilter,
+    cancellation: &crate::Cancellation,
+) -> Result<Vec<bpfman_model::ProgramListEntry>, ObservationError> {
+    inventory_entries(kernel, Vec::new(), filter, cancellation)
+}
+
+fn inventory_entries(
+    source: &impl bpfman_kernel::ProgramInventory,
+    records: Vec<StoredProgram>,
+    filter: &bpfman_core::ProgramFilter,
+    cancellation: &crate::Cancellation,
+) -> Result<Vec<bpfman_model::ProgramListEntry>, ObservationError> {
+    let mut kernel = Vec::new();
+    let mut previous = None;
+
+    loop {
+        check(cancellation)?;
+        let next = source.next_program_id(previous);
+        check(cancellation)?;
+        let Some(id) = next.map_err(Failure::from)? else {
+            break;
+        };
+        if previous.is_some_and(|previous| id <= previous) {
+            return Err(Failure::Inventory.into());
+        }
+        previous = Some(id);
+        let observed = source.program(id);
+        check(cancellation)?;
+        match observed {
+            Ok((program, _)) if program.id == id => kernel.push(program),
+            Ok(_) => return Err(Failure::Inventory.into()),
+            Err(error) if error.kind() == bpfman_kernel::ErrorKind::Missing => {}
+            Err(error) => return Err(Failure::from(error).into()),
+        }
+    }
+
+    check(cancellation)?;
+    Ok(bpfman_core::list_program_entries(records, kernel, filter))
 }
 
 #[cfg(test)]

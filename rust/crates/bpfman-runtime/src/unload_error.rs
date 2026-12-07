@@ -95,6 +95,7 @@ impl UnloadCause {
             Cause::Store(error) => match error.kind() {
                 bpfman_store::ErrorKind::Unsupported => UnloadErrorKind::Unsupported,
                 bpfman_store::ErrorKind::InvalidData
+                | bpfman_store::ErrorKind::UpgradeRequired
                 | bpfman_store::ErrorKind::IncompatibleState => UnloadErrorKind::InvalidState,
                 _ => UnloadErrorKind::Unavailable,
             },

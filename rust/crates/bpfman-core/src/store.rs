@@ -12,6 +12,9 @@ pub fn plan_store_open<T>(observed: StoreObservation<T>, supported: i64) -> Stor
             StoreOpenPlan::UseExisting(evidence)
         }
 
+        StoreObservation::Existing { version, evidence } if version < supported => {
+            StoreOpenPlan::Upgrade(evidence)
+        }
         StoreObservation::Existing {
             version: found,
             evidence,
@@ -52,8 +55,8 @@ mod tests {
     }
 
     #[test]
-    fn incompatible_state_is_rejected_not_repaired() {
-        for found in [i64::MIN, -1, 0, 1, 3, i64::MAX] {
+    fn newer_state_is_rejected_without_downgrading() {
+        for found in [3, i64::MAX] {
             assert_eq!(
                 plan_store_open(
                     StoreObservation::Existing {
@@ -99,7 +102,9 @@ mod tests {
             );
             assert!(matches!(
                 decision,
-                StoreOpenPlan::UseExisting(_) | StoreOpenPlan::RejectIncompatible { .. }
+                StoreOpenPlan::UseExisting(_)
+                    | StoreOpenPlan::Upgrade(_)
+                    | StoreOpenPlan::RejectIncompatible { .. }
             ));
             drop(decision);
             assert_eq!(drops.get(), 1);

@@ -341,7 +341,9 @@ pub enum StoreOpenPlan<T> {
     Create,
     /// Use the observed store without changing its schema.
     UseExisting(T),
-    /// Neither upgrade nor downgrade an existing incompatible store.
+    /// Upgrade an existing older store under the writer lock.
+    Upgrade(T),
+    /// Refuse a store newer than the supported schema.
     RejectIncompatible {
         /// Observed schema version.
         found: i64,

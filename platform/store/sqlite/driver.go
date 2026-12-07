@@ -22,7 +22,8 @@ const driverName = "sqlite3"
 type databaseAccess uint8
 
 const (
-	readExisting databaseAccess = iota
+	readExisting  databaseAccess = iota
+	admitExisting                // writable for recovery, with the current journal mode
 	writeExisting
 	initializeStaged
 )

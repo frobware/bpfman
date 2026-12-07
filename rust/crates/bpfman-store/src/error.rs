@@ -5,6 +5,8 @@ pub enum ErrorKind {
     Unavailable,
     /// Existing state uses an unsupported format or version.
     IncompatibleState,
+    /// An older schema can be upgraded by a writer.
+    UpgradeRequired,
     /// Stored data or ownership evidence violates the domain contract.
     InvalidData,
     /// The operation is outside the supported domain scope.

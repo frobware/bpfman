@@ -28,6 +28,16 @@ fn run(root: &Path, trace: &Path, filter: &str, args: &[&str]) -> Output {
         .expect("CLI")
 }
 
+fn initialize(root: &Path) {
+    let layout = RuntimeLayout::try_from(root.to_owned()).expect("layout");
+    bpfman_runtime::ActiveStore::open(
+        bpfman_store_sqlite::Backend,
+        &layout,
+        Duration::from_secs(1),
+    )
+    .expect("initialized store");
+}
+
 fn names(path: &Path) -> Vec<String> {
     let trace: Value = serde_json::from_slice(&std::fs::read(path).expect("trace file"))
         .expect("complete trace, including after a command error");
@@ -45,7 +55,12 @@ fn timeline_distinguishes_creation_reader_and_lock_timeout() {
     let root = temp.path().join("runtime");
     let initial = temp.path().join("initial.json");
     let filter = "bpfman_runtime=debug,bpfman_store_sqlite=debug,bpfman_fs=trace,bpfman_lock=trace";
-    let output = run(&root, &initial, filter, &["program", "list", "-q"]);
+    let output = run(
+        &root,
+        &initial,
+        filter,
+        &["program", "unload", "42", "--ignore-missing"],
+    );
 
     assert!(
         output.status.success(),
@@ -160,6 +175,7 @@ fn timeline_distinguishes_creation_reader_and_lock_timeout() {
 fn rust_log_filters_components_without_changing_command_output() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().join("runtime");
+    initialize(&root);
     let trace = temp.path().join("store-only.json");
     let output = run(
         &root,
@@ -211,10 +227,12 @@ fn existing_trace_destination_is_never_truncated() {
 #[test]
 fn go_log_components_and_configured_json_override_rust_log() {
     let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().join("runtime");
+    initialize(&root);
     let config = temp.path().join("logging.toml");
     std::fs::write(&config, "[logging]\nformat = 'json'\n").expect("config");
     let output = run(
-        &temp.path().join("runtime"),
+        &root,
         &temp.path().join("trace.json"),
         "off",
         &[
@@ -250,8 +268,8 @@ fn list_reuses_the_store_handle_opened_at_startup() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().join("runtime");
 
-    // Exercise both first-time initialization and an already-existing store.
-    for stage in ["initial", "existing"] {
+    initialize(&root);
+    for stage in ["first", "reopened"] {
         let trace = temp.path().join(format!("{stage}.json"));
         let output = run(&root, &trace, "debug", &["program", "list", "-q"]);
 
@@ -294,16 +312,7 @@ fn list_reuses_the_store_handle_opened_at_startup() {
 fn batch_mutations_hold_one_writer_scope_for_all_operands() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().join("runtime");
-    assert!(
-        run(
-            &root,
-            &temp.path().join("init.json"),
-            "off",
-            &["program", "list", "-q"]
-        )
-        .status
-        .success()
-    );
+    initialize(&root);
 
     for (family, verb, ignore) in [
         ("program", "unload", false),
@@ -340,9 +349,17 @@ fn batch_mutations_hold_one_writer_scope_for_all_operands() {
                 })
                 .count()
         };
-        assert_eq!(opens("lock.wait"), 1, "one admission for the batch");
-        assert_eq!(opens("lock.held"), 1, "one continuous writer scope");
-        assert_eq!(opens("store.open_reader"), 1, "reuse the startup store");
+        assert_eq!(
+            opens("lock.wait"),
+            2,
+            "startup and one admission for the full batch"
+        );
+        assert_eq!(
+            opens("lock.held"),
+            2,
+            "one scope each for startup and the batch"
+        );
+        assert_eq!(opens("store.open_or_create"), 1, "reuse the startup store");
         assert!(!names(&trace).iter().any(|name| name == "store.create"));
     }
 }

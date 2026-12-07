@@ -297,6 +297,90 @@ pub(super) fn schema_version(connection: &Connection) -> rusqlite::Result<i64> {
         .query_row([], |row| row.get("version"))
 }
 
+pub(super) fn migration_history(tx: &Transaction<'_>) -> rusqlite::Result<Vec<i64>> {
+    if !has_migration_ledger(tx)? {
+        tx.prepare(
+            "CREATE TABLE goose_db_version (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             version_id INTEGER NOT NULL, is_applied INTEGER NOT NULL,
+             tstamp TIMESTAMP DEFAULT (datetime('now'))
+         );",
+        )?
+        .execute([])?;
+        record_schema_version(tx, 0)?;
+    }
+    tx.prepare_cached("SELECT version_id FROM goose_db_version")?
+        .query_map([], |row| row.get(0))?
+        .collect()
+}
+
+fn has_migration_ledger(connection: &Connection) -> rusqlite::Result<bool> {
+    connection
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'goose_db_version')",
+        )?
+        .query_row([], |row| row.get(0))
+}
+
+pub(super) fn is_legacy_schema(connection: &Connection) -> rusqlite::Result<bool> {
+    let marker: i64 = connection
+        .prepare_cached("SELECT user_version FROM pragma_user_version")?
+        .query_row([], |row| row.get(0))?;
+    if marker != 16 || has_migration_ledger(connection)? {
+        return Ok(false);
+    }
+    connection.prepare_cached(
+        "SELECT m.program_id, m.program_name, m.program_type, m.object_path, m.source_path,
+                m.pin_path, m.attach_func, m.global_data, m.map_set_id, ms.pin_path,
+                m.image_source, m.owner, m.description, m.license, m.gpl_compatible,
+                m.created_at, m.updated_at, m.metadata_json,
+                l.id, l.kernel_prog_id, l.kernel_link_id
+         FROM managed_programs m JOIN map_sets ms ON m.map_set_id = ms.id
+         CROSS JOIN links l LIMIT 0",
+    )?;
+    Ok(true)
+}
+
+pub(super) fn enable_foreign_keys(connection: &Connection) -> rusqlite::Result<()> {
+    connection
+        .prepare("PRAGMA foreign_keys = ON")?
+        .execute([])?;
+    Ok(())
+}
+
+pub(super) fn enable_wal(connection: &Connection) -> rusqlite::Result<()> {
+    let mode: String = connection
+        .prepare("PRAGMA journal_mode = WAL")?
+        .query_row([], |row| row.get(0))?;
+    if mode != "wal" {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+            Some(format!("expected WAL journal mode, got {mode}")),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn set_full_synchronous(connection: &Connection) -> rusqlite::Result<()> {
+    connection
+        .prepare("PRAGMA synchronous = FULL")?
+        .execute([])?;
+    Ok(())
+}
+
+pub(super) fn checkpoint_staged(connection: &Connection) -> rusqlite::Result<()> {
+    let busy: i64 = connection
+        .prepare_cached("PRAGMA wal_checkpoint(TRUNCATE)")?
+        .query_row([], |row| row.get(0))?;
+    if busy != 0 {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("staged database checkpoint incomplete".into()),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn record_schema_version(tx: &Transaction<'_>, version: i64) -> rusqlite::Result<()> {
     tx.prepare_cached(
         "INSERT INTO goose_db_version (version_id, is_applied) VALUES (:version, 1)",

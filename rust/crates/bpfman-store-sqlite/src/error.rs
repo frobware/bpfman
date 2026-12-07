@@ -29,9 +29,10 @@ impl Error {
             Failure::Sqlite(_) | Failure::Runtime(_) | Failure::Filesystem { .. } => {
                 ErrorKind::Unavailable
             }
-            Failure::SchemaVersion(_) | Failure::UnsupportedSchema { .. } => {
-                ErrorKind::IncompatibleSchema
-            }
+            Failure::SchemaVersion(_)
+            | Failure::UnsupportedSchema { .. }
+            | Failure::MissingMigration { .. }
+            | Failure::EmptyMigrationHistory => ErrorKind::IncompatibleSchema,
             Failure::InvalidRecord { .. }
             | Failure::InvalidLink(_)
             | Failure::LinkMetadata(_)
@@ -69,6 +70,12 @@ pub(super) enum Failure {
     SchemaVersion(#[source] rusqlite::Error),
     #[error("schema version mismatch: database is at {found}, expected {SCHEMA_VERSION}")]
     UnsupportedSchema { found: i64 },
+    #[error(
+        "schema version mismatch: migration {version} is missing below database version {current}"
+    )]
+    MissingMigration { version: i64, current: i64 },
+    #[error("schema version mismatch: empty migration history")]
+    EmptyMigrationHistory,
     #[error("invalid program {id}: {reason}")]
     InvalidRecord { id: i64, reason: String },
     #[error("invalid metadata for program {id}")]
@@ -80,7 +87,12 @@ impl From<Error> for bpfman_store::Error {
         use bpfman_store::ErrorKind as Kind;
         let kind = match error.kind() {
             ErrorKind::Unavailable => Kind::Unavailable,
-            ErrorKind::IncompatibleSchema => Kind::IncompatibleState,
+            ErrorKind::IncompatibleSchema => match error.cause {
+                Failure::UnsupportedSchema { found } if found < SCHEMA_VERSION => {
+                    Kind::UpgradeRequired
+                }
+                _ => Kind::IncompatibleState,
+            },
             ErrorKind::InvalidData => Kind::InvalidData,
             ErrorKind::Unsupported => Kind::Unsupported,
         };

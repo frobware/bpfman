@@ -1,3 +1,4 @@
+use crate::open::write_connection as connection;
 use crate::{Backend, TcReceipt, error::Failure, open, queries::tc as queries};
 use bpfman_core::EffectFailure;
 use bpfman_fs::{RuntimeLayout, RuntimeWriter};
@@ -5,7 +6,7 @@ use bpfman_model::{
     LinkDetails, LinkState, StoredLink, TcDispatcherSnapshot, TcKey, TcLink, TcSnapshot,
 };
 use bpfman_store::{Error, TcCommit, TcReplace, TcStore};
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
 use std::{
     num::{NonZeroU32, NonZeroU64},
     os::unix::fs::MetadataExt,
@@ -132,15 +133,6 @@ fn canonical(row: &queries::Row, layout: &RuntimeLayout) -> Result<TcSnapshot, F
         return Err(Failure::InvalidLink("noncanonical TC program path"));
     }
     Ok(s)
-}
-
-#[tracing::instrument(name = "store.connection.open_writer", level = "debug", skip_all, err)]
-fn connection(w: &RuntimeWriter<'_>) -> Result<Connection, Failure> {
-    let c = Connection::open_with_flags(w.database_path(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    c.busy_timeout(std::time::Duration::from_secs(5))?;
-    c.pragma_update(None, "foreign_keys", true)?;
-    open::require_supported(open::schema_version(&c)?)?;
-    Ok(c)
 }
 
 fn identity(w: &RuntimeWriter<'_>) -> Result<(u64, u64), Failure> {

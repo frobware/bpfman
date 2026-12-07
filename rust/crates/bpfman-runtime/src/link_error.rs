@@ -111,6 +111,7 @@ impl LinkCause {
             Cause::Store(cause) => match cause.kind() {
                 bpfman_store::ErrorKind::Unsupported => LinkErrorKind::Unsupported,
                 bpfman_store::ErrorKind::InvalidData
+                | bpfman_store::ErrorKind::UpgradeRequired
                 | bpfman_store::ErrorKind::IncompatibleState => LinkErrorKind::InvalidState,
                 _ => LinkErrorKind::Unavailable,
             },

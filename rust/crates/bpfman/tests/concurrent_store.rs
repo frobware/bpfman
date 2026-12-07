@@ -4,7 +4,7 @@
 use bpfman_fs::{RuntimeDirectory, RuntimeLayout};
 use bpfman_lock::AcquireOptions;
 use bpfman_model::Symbol;
-use bpfman_runtime::{ActiveStore, Bpfman};
+use bpfman_runtime::{ActiveStore, Bpfman, Cancellation};
 use bpfman_store::{CommitLoad, LoadRecord, OpenStore, ProgramReader};
 use std::{collections::BTreeMap, num::NonZeroU32, sync::mpsc, time::Duration};
 
@@ -45,9 +45,14 @@ where
                         scope.spawn(move || {
                             // Startup and opening a fresh reader must complete while
                             // the other thread owns the giant lock, before it releases it.
-                            let active =
-                                ActiveStore::open(backend, layout, Duration::from_millis(50))
-                                    .expect("reader startup must not wait for writer");
+                            let active = ActiveStore::open_existing(
+                                backend,
+                                layout,
+                                Duration::from_millis(50),
+                                &Cancellation::new(),
+                            )
+                            .expect("reader startup must not wait for writer")
+                            .expect("existing store");
                             let runtime = RuntimeDirectory::open_existing(layout.clone())
                                 .expect("read-only runtime")
                                 .expect("runtime");
@@ -206,4 +211,195 @@ fn concurrent_startup<S: OpenStore + Copy + Send>(backend: S) {
 #[test]
 fn sqlite_concurrent_startup() {
     concurrent_startup(bpfman_store_sqlite::Backend);
+}
+
+#[test]
+fn readers_recheck_after_writer_upgrades_numbered_and_legacy_schemas() {
+    struct ObservedBackend(mpsc::Sender<()>);
+
+    impl OpenStore for ObservedBackend {
+        type Reader = bpfman_store_sqlite::Store;
+
+        fn open_reader(
+            &self,
+            runtime: &RuntimeDirectory,
+        ) -> Result<Option<Self::Reader>, bpfman_store::Error> {
+            let result = bpfman_store_sqlite::Backend.open_reader(runtime);
+            if matches!(&result, Err(error) if error.kind() == bpfman_store::ErrorKind::UpgradeRequired)
+            {
+                self.0.send(()).expect("report older schema");
+            }
+            result
+        }
+
+        fn open(
+            &self,
+            _: &bpfman_fs::RuntimeWriter<'_>,
+        ) -> Result<Self::Reader, bpfman_store::Error> {
+            Err(bpfman_store::Error::new(
+                bpfman_store::ErrorKind::InvalidData,
+                std::io::Error::other("reader tried to migrate"),
+            ))
+        }
+    }
+
+    for legacy in [false, true] {
+        let temp = tempfile::tempdir().expect("directory");
+        let layout = RuntimeLayout::try_from(temp.path().join("runtime")).expect("layout");
+        let active =
+            ActiveStore::open(bpfman_store_sqlite::Backend, &layout, BUDGET).expect("store");
+        let runtime = RuntimeDirectory::open_existing(layout.clone())
+            .expect("open")
+            .expect("runtime");
+        let options = AcquireOptions {
+            timeout: BUDGET,
+            cancelled: None,
+        };
+        let (seen, observations) = mpsc::channel();
+        let app = Bpfman::new(
+            active,
+            bpfman_kernel_aya::Kernel::default(),
+            Duration::from_millis(10),
+        );
+
+        std::thread::scope(|scope| {
+            let worker = runtime
+                .with_writer(options, |writer| {
+                    let connection = rusqlite::Connection::open_with_flags(
+                        layout.database_path(),
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+                    )
+                    .expect("existing connection");
+                    connection
+                        .execute_batch(
+                            "DROP INDEX idx_link_tcx_by_hook_priority;
+                     DROP INDEX idx_managed_programs_map_set;
+                     DELETE FROM goose_db_version WHERE version_id = 3;",
+                        )
+                        .expect("schema version 2");
+                    if legacy {
+                        connection
+                            .execute_batch(
+                                "DROP TABLE link_lsm_details;
+                         DROP TABLE goose_db_version;
+                         PRAGMA user_version=16;",
+                            )
+                            .expect("legacy schema");
+                    }
+
+                    // Keep writer authority until the retained reader has exhausted its budget.
+                    let app_ref = &app;
+                    let error = scope
+                        .spawn(move || app_ref.list(&Default::default()))
+                        .join()
+                        .expect("retained reader")
+                        .expect_err("held writer lock");
+                    assert_eq!(
+                        error.kind(),
+                        bpfman_runtime::ErrorKind::TimedOut,
+                        "{error:#}"
+                    );
+
+                    let layout = &layout;
+                    let worker = scope.spawn(move || {
+                        ActiveStore::open_existing(
+                            ObservedBackend(seen),
+                            layout,
+                            BUDGET,
+                            &Cancellation::new(),
+                        )
+                        .expect("recheck upgraded store")
+                        .expect("existing store")
+                    });
+
+                    observations
+                        .recv_timeout(BUDGET)
+                        .expect("reader saw older schema");
+                    bpfman_store_sqlite::Backend.open(&writer).expect("upgrade");
+                    worker
+                })
+                .expect("writer scope");
+            let upgraded = worker.join().expect("reader");
+            let reader = Bpfman::new(upgraded, bpfman_kernel_aya::Kernel::default(), BUDGET);
+            assert!(
+                reader
+                    .list(&Default::default())
+                    .expect("new reader")
+                    .is_empty()
+            );
+            assert!(
+                app.list(&Default::default())
+                    .expect("retained reader")
+                    .is_empty()
+            );
+        });
+    }
+}
+
+#[test]
+fn retained_dispatcher_reads_honor_cancellation_during_schema_admission() {
+    let temp = tempfile::tempdir().expect("directory");
+    let layout = RuntimeLayout::try_from(temp.path().join("runtime")).expect("layout");
+    let backend = bpfman_store_sqlite::Backend;
+    let active = ActiveStore::open(backend, &layout, BUDGET).expect("store");
+    let app = Bpfman::new(active, (), Duration::from_millis(50));
+    let runtime = RuntimeDirectory::open_existing(layout.clone())
+        .expect("open")
+        .expect("runtime");
+    runtime
+        .with_writer(
+            AcquireOptions {
+                timeout: BUDGET,
+                cancelled: None,
+            },
+            |_| {
+                let connection = rusqlite::Connection::open_with_flags(
+                    layout.database_path(),
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+                )
+                .expect("existing connection");
+                for older_schema in [false, true] {
+                    if older_schema {
+                        connection
+                            .execute("DELETE FROM goose_db_version WHERE version_id = 3", [])
+                            .expect("older schema");
+                    }
+                    let cancellation = Cancellation::new();
+                    cancellation.cancel();
+                    let nsid = std::num::NonZeroU64::MIN;
+                    let ifindex = NonZeroU32::MIN;
+                    std::thread::scope(|scope| {
+                        scope
+                            .spawn(|| {
+                                let xdp = bpfman_model::XdpKey { nsid, ifindex };
+                                let tc = bpfman_model::TcKey {
+                                    nsid,
+                                    ifindex,
+                                    direction: bpfman_model::TcDirection::Ingress,
+                                };
+                                for result in [
+                                    app.list_xdp_dispatchers_with_cancellation(&cancellation)
+                                        .map(|_| ()),
+                                    app.get_xdp_dispatcher_with_cancellation(xdp, &cancellation)
+                                        .map(|_| ()),
+                                    app.list_tc_dispatchers_with_cancellation(&cancellation)
+                                        .map(|_| ()),
+                                    app.get_tc_dispatcher_with_cancellation(tc, &cancellation)
+                                        .map(|_| ()),
+                                ] {
+                                    let error = result.expect_err("pre-cancelled dispatcher read");
+                                    assert_eq!(
+                                        error.kind(),
+                                        bpfman_runtime::LinkErrorKind::Cancelled,
+                                        "{error:#}"
+                                    );
+                                }
+                            })
+                            .join()
+                            .expect("reader")
+                    });
+                }
+            },
+        )
+        .expect("writer scope");
 }

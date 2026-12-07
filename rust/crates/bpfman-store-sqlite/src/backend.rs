@@ -25,7 +25,7 @@ impl OpenStore for Backend {
     #[tracing::instrument(name = "store.open_or_create", level = "debug", skip_all, err)]
     fn open(&self, writer: &RuntimeWriter<'_>) -> Result<Store, Error> {
         let path = writer.database_path();
-        let observed = match Store::inspect(&path)? {
+        let observed = match Store::inspect_for_write(writer)? {
             None => StoreObservation::Missing,
             Some(store) => StoreObservation::Existing {
                 version: store.schema_version(),
@@ -38,7 +38,15 @@ impl OpenStore for Backend {
                 crate::create_if_missing(writer)?;
                 Store::open(&path).map_err(Into::into)
             }
-            StoreOpenPlan::UseExisting(store) => Ok(store),
+            StoreOpenPlan::UseExisting(store) => {
+                crate::create::migrate_existing(writer).map_err(crate::Error::from)?;
+                Ok(store)
+            }
+            StoreOpenPlan::Upgrade(store) => {
+                drop(store);
+                crate::create::migrate_existing(writer).map_err(crate::Error::from)?;
+                Store::open(&path).map_err(Into::into)
+            }
             StoreOpenPlan::RejectIncompatible { found, .. } => {
                 Err(crate::Error::from(crate::error::Failure::UnsupportedSchema { found }).into())
             }

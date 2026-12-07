@@ -101,15 +101,28 @@ impl RuntimeDirectory {
         options: AcquireOptions<'_>,
         work: impl for<'scope> FnOnce(RuntimeWriter<'scope>) -> T,
     ) -> Result<T, Error> {
-        let fd = openat2(
+        self.with_lock_file(self.open_writer_lock()?, options, true, work)
+    }
+
+    /// Synchronize a read with an in-progress upgrade without preparing the
+    /// database directory or lending write authority.
+    pub fn after_writer<T>(
+        &self,
+        options: AcquireOptions<'_>,
+        read: impl FnOnce() -> T,
+    ) -> Result<T, Error> {
+        self.with_lock_file(self.open_writer_lock()?, options, false, |_| read())
+    }
+
+    fn open_writer_lock(&self) -> Result<OwnedFd, Error> {
+        openat2(
             &self.root,
             LOCK_FILE,
             OFlags::RDWR | OFlags::CREATE | OFlags::CLOEXEC | OFlags::NONBLOCK,
             Mode::from_raw_mode(0o600),
             CONFINED,
         )
-        .map_err(|e| io("open runtime writer lock", e))?;
-        self.with_lock_file(fd, options, true, work)
+        .map_err(|e| io("open runtime writer lock", e))
     }
 
     /// Borrow authority for a cache root without preparing a program database.

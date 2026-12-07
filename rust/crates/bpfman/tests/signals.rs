@@ -20,10 +20,11 @@ impl Drop for Process {
 }
 
 #[test]
-fn signals_cancel_startup_and_mutation_lock_waits() {
+fn signals_cancel_initialization_mutable_open_and_upgrade_waits() {
     for signal in ["INT", "TERM"] {
         for operands in [
             None,
+            Some(&["program", "list", "-q"][..]),
             Some(&["program", "unload", "42"][..]),
             Some(&["program", "unload", "0", "--ignore-missing"][..]),
             Some(&["program", "unload", "42", "43", "--ignore-missing"][..]),
@@ -40,23 +41,24 @@ fn signals_cancel_startup_and_mutation_lock_waits() {
             let layout = RuntimeLayout::try_from(temp.path().join("runtime")).expect("layout");
             let trace = temp.path().join("trace.json");
             if existing {
-                let output = Command::new(env!("CARGO_BIN_EXE_bpfman"))
-                    .env(
-                        "BPFMAN_CONFIG",
-                        concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/cli.toml"),
+                bpfman_runtime::ActiveStore::open(
+                    bpfman_store_sqlite::Backend,
+                    &layout,
+                    Duration::from_secs(3),
+                )
+                .expect("initialize");
+                if operands.is_some_and(|args| args.contains(&"list")) {
+                    let database = rusqlite::Connection::open_with_flags(
+                        layout.database_path(),
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
                     )
-                    .arg("--runtime-dir")
-                    .arg(layout.root())
-                    .args(["program", "list", "-q"])
-                    .env("RUST_LOG", "off")
-                    .output()
-                    .expect("initialize");
-                assert!(
-                    output.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
+                    .expect("open existing database");
+                    database
+                        .execute("DELETE FROM goose_db_version WHERE version_id = 3", [])
+                        .expect("mark older schema");
+                }
             }
+
             let runtime = RuntimeDirectory::open_or_create(layout.clone()).expect("runtime");
 
             runtime
@@ -86,7 +88,7 @@ fn signals_cancel_startup_and_mutation_lock_waits() {
                                 command.arg("--lock-timeout=-1s");
                             }
                         } else {
-                            command.args(["program", "list", "-q"]);
+                            command.args(["program", "unload", "42"]);
                         }
                         let mut process = Process(command.spawn().expect("CLI"));
                         let stderr = process.0.stderr.take().expect("stderr");

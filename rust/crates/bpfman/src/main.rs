@@ -131,16 +131,29 @@ where
         }
         other => other,
     };
-    let store = bpfman_runtime::ActiveStore::open_with_cancellation(
-        store,
-        &cli.layout,
-        cli.lock_timeout,
-        cancellation,
-    )?;
     let launcher = ns_helper::Launcher::new(std::env::current_exe()?, cancellation.clone());
     let kernel = bpfman_kernel_aya::Kernel::with_uprobe_target_opener(move |writer, target| {
         launcher.open(writer, target)
     });
+    let store = if command.is_read_only() {
+        let Some(store) = bpfman_runtime::ActiveStore::open_existing(
+            store,
+            &cli.layout,
+            cli.lock_timeout,
+            cancellation,
+        )?
+        else {
+            return command.without_database(&kernel, cancellation);
+        };
+        store
+    } else {
+        bpfman_runtime::ActiveStore::open_with_cancellation(
+            store,
+            &cli.layout,
+            cli.lock_timeout,
+            cancellation,
+        )?
+    };
     let bpfman = bpfman_runtime::Bpfman::new(store, kernel, cli.lock_timeout);
 
     match command {
@@ -214,12 +227,7 @@ where
 
         cli::PreparedCommand::List(args) => {
             let attachment = args.attachment();
-            let filter = bpfman_core::ProgramFilter {
-                types: args.types,
-                application: args.application,
-                metadata: args.metadata.into_iter().collect(),
-                selector: args.selector,
-            };
+            let filter = args.filter();
 
             if let Some(attachment) = attachment {
                 let entries = bpfman.list_entries_by_attachment_with_cancellation(

@@ -212,3 +212,168 @@ fn reads_recheck_schema_after_opening_observation() -> Result<(), Box<dyn std::e
 
     Ok(())
 }
+
+#[test]
+fn writer_upgrades_go_schemas_in_place() -> Result<(), Box<dyn std::error::Error>> {
+    use bpfman_store::OpenStore;
+
+    for version in [0, 1, 2, 3] {
+        let db = support::database()?;
+        support::seed(&db)?;
+        if version < 3 {
+            db.connection.execute_batch(
+                include_str!(
+                    "../../../../platform/store/sqlite/migrations/00003_index_observations.sql"
+                )
+                .split_once("-- +goose Down")
+                .expect("migration has a Down section")
+                .1,
+            )?;
+        }
+        if version < 2 {
+            db.connection.execute_batch("DROP TABLE link_lsm_details")?;
+        }
+        db.connection.execute(
+            "DELETE FROM goose_db_version WHERE version_id > ?1",
+            [version],
+        )?;
+
+        if version == 0 {
+            db.connection
+                .execute_batch("DROP TABLE goose_db_version; PRAGMA user_version=16")?;
+        }
+
+        let layout = RuntimeLayout::try_from(db.runtime.clone())?;
+        let runtime = RuntimeDirectory::open_existing(layout)?.expect("runtime");
+        let mut store = runtime.with_writer(
+            bpfman_lock::AcquireOptions {
+                timeout: std::time::Duration::from_secs(1),
+                cancelled: None,
+            },
+            |writer| bpfman_store_sqlite::Backend.open(&writer),
+        )??;
+        assert_eq!(store.schema_version(), bpfman_store_sqlite::SCHEMA_VERSION);
+        assert_eq!(store.read_programs()?.len(), 2);
+    }
+
+    Ok(())
+}
+
+#[test]
+fn failed_upgrade_keeps_committed_steps_and_reports_the_failure()
+-> Result<(), Box<dyn std::error::Error>> {
+    use bpfman_store::OpenStore;
+    let db = support::database()?;
+    support::seed(&db)?;
+    db.connection.execute_batch(
+        "DROP TABLE link_lsm_details;
+         DROP INDEX idx_managed_programs_map_set;
+         DELETE FROM goose_db_version WHERE version_id > 1;",
+    )?;
+    // The still-existing TCX index makes the second statement of migration 3 fail.
+    let runtime = RuntimeDirectory::open_existing(RuntimeLayout::try_from(db.runtime.clone())?)?
+        .expect("runtime");
+    let error = runtime
+        .with_writer(
+            bpfman_lock::AcquireOptions {
+                timeout: std::time::Duration::from_secs(1),
+                cancelled: None,
+            },
+            |writer| bpfman_store_sqlite::Backend.open(&writer),
+        )?
+        .expect_err("migration must fail");
+    assert_eq!(error.kind(), bpfman_store::ErrorKind::Unavailable);
+    let version: i64 =
+        db.connection
+            .query_row("SELECT MAX(version_id) FROM goose_db_version", [], |row| {
+                row.get(0)
+            })?;
+    assert_eq!(version, 2);
+    let programs: i64 =
+        db.connection
+            .query_row("SELECT COUNT(*) FROM managed_programs", [], |row| {
+                row.get(0)
+            })?;
+    assert_eq!(programs, 2);
+    let index_count: i64 = db.connection.query_row(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'idx_managed_programs_map_set'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(index_count, 0);
+    Ok(())
+}
+
+#[test]
+fn writer_refuses_missing_migration_history_below_current_version()
+-> Result<(), Box<dyn std::error::Error>> {
+    use bpfman_store::OpenStore;
+    let db = support::database()?;
+    db.connection
+        .execute("DELETE FROM goose_db_version WHERE version_id = 2", [])?;
+    let runtime = RuntimeDirectory::open_existing(RuntimeLayout::try_from(db.runtime.clone())?)?
+        .expect("runtime");
+    let error = runtime
+        .with_writer(
+            bpfman_lock::AcquireOptions {
+                timeout: std::time::Duration::from_secs(1),
+                cancelled: None,
+            },
+            |writer| bpfman_store_sqlite::Backend.open(&writer),
+        )?
+        .expect_err("missing migration");
+    assert_eq!(error.kind(), bpfman_store::ErrorKind::IncompatibleState);
+    Ok(())
+}
+
+#[test]
+fn mutable_open_recovers_a_hot_rollback_journal() -> Result<(), Box<dyn std::error::Error>> {
+    use bpfman_store::OpenStore;
+    use rusqlite::{Connection, OpenFlags};
+
+    if let Some(path) = std::env::var_os("BPFMAN_TEST_CRASH_DATABASE") {
+        let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        connection.pragma_update(None, "cache_size", 1)?;
+        let tx = connection.transaction()?;
+        tx.execute("UPDATE map_sets SET pin_path = printf('%01048576d', 1)", [])?;
+        // Simulate an interrupted writer without running SQLite cleanup.
+        std::process::exit(0);
+    }
+
+    let db = support::database()?;
+    support::seed(&db)?;
+    let child = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", "mutable_open_recovers_a_hot_rollback_journal"])
+        .env("BPFMAN_TEST_CRASH_DATABASE", &db.path)
+        .output()?;
+    assert!(child.status.success(), "{child:?}");
+
+    let reader = Connection::open_with_flags(&db.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let error = reader
+        .query_row("SELECT MAX(version_id) FROM goose_db_version", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .expect_err("read-only connection cannot recover a hot rollback journal");
+    assert!(
+        matches!(error, rusqlite::Error::SqliteFailure(error, _) if error.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK)
+    );
+    drop(reader);
+
+    let layout = RuntimeLayout::try_from(db.runtime.clone())?;
+    let runtime = RuntimeDirectory::open_existing(layout)?.expect("runtime");
+    let mut store = runtime.with_writer(
+        bpfman_lock::AcquireOptions {
+            timeout: std::time::Duration::from_secs(1),
+            cancelled: None,
+        },
+        |writer| bpfman_store_sqlite::Backend.open(&writer),
+    )??;
+    assert_eq!(store.read_programs()?.len(), 2);
+    let pin: String =
+        db.connection
+            .query_row("SELECT pin_path FROM map_sets WHERE id = 42", [], |row| {
+                row.get(0)
+            })?;
+    assert_eq!(pin, "/run/bpfman/fs/maps/42");
+    Ok(())
+}

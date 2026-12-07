@@ -1,3 +1,4 @@
+use crate::open::write_connection as connection;
 use crate::{Backend, Store, XdpReceipt, error::Failure, open, queries::xdp as queries};
 use bpfman_core::EffectFailure;
 use bpfman_fs::{RuntimeLayout, RuntimeWriter};
@@ -5,7 +6,7 @@ use bpfman_model::{
     LinkDetails, LinkState, StoredLink, XdpDispatcherSnapshot, XdpKey, XdpLink, XdpSnapshot,
 };
 use bpfman_store::{Error, XdpCommit, XdpReader, XdpStore};
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
 use std::{
     num::{NonZeroU32, NonZeroU64},
     os::unix::fs::MetadataExt,
@@ -104,15 +105,6 @@ fn canonical(row: &queries::Row, layout: &RuntimeLayout) -> Result<XdpSnapshot, 
         return Err(Failure::InvalidLink("noncanonical XDP program path"));
     }
     Ok(s)
-}
-
-#[tracing::instrument(name = "store.connection.open_writer", level = "debug", skip_all, err)]
-fn connection(w: &RuntimeWriter<'_>) -> Result<Connection, Failure> {
-    let c = Connection::open_with_flags(w.database_path(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    c.busy_timeout(std::time::Duration::from_secs(5))?;
-    c.pragma_update(None, "foreign_keys", true)?;
-    open::require_supported(open::schema_version(&c)?)?;
-    Ok(c)
 }
 
 fn identity(w: &RuntimeWriter<'_>) -> Result<(u64, u64), Failure> {

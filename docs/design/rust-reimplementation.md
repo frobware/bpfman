@@ -9092,3 +9092,33 @@ absent bindings to predicates as missing arguments. The shared stdin
 contract also checks that `'null' |> jq empty` exposes a successful
 command envelope. A missing result reaches jq as JSON null when passed
 through either a variable or a nested pure call.
+
+### SQLite open and schema upgrade parity
+
+Rust read commands leave a missing store absent. Managed list commands return
+empty results and gets report missing records. Program list with `--all`
+can still enumerate the kernel when neither attachment filter is set.
+An existing database is opened read-only and
+each store observation validates its schema in the same transaction as its
+queries. An older schema, including the recognized pre-Goose epoch, waits on the
+runtime writer lock and retries once. Dispatcher gets and lists pass caller
+cancellation through to that wait and check it before querying SQLite.
+
+A Rust mutable open applies the same Go migration SQL, with each change and its
+Goose ledger entry committed in one transaction. Both writers refuse unknown
+unversioned files and gaps below the recorded version. Initial creation runs
+against a sibling database in a directory created with mode `0700`,
+checkpoints and closes it, and publishes
+the complete file atomically. Only that path can create a database file. Rust
+publishes an owner-only store and uses FULL synchronization for writes. Newer
+versions and migration errors are returned to the caller. Existing databases
+must pass schema admission before switching to WAL. Go admits through a
+writable connection. Rust opens a writable recovery connection if its
+read-only probe reports a hot rollback journal. Store queries and
+connection setup use prepared statements. Rusqlite prepares each statement in
+the embedded migration batch in order.
+
+The shared CLI contract checks absent program, link, and dispatcher reads
+against both binaries. Adapter tests cover populated numbered and legacy
+upgrades, rollback of a failed migration, and missing ledger entries.
+The Rust contention test covers both newly opened and retained readers.

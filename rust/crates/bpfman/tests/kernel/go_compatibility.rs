@@ -103,3 +103,61 @@ pub(super) fn exercise() {
         c.no_artifacts();
     }
 }
+
+#[test]
+fn read_commands_leave_an_absent_runtime_uninitialized() -> Result<(), Box<dyn std::error::Error>> {
+    let go = go();
+    let rust = rust();
+    let run = |binary: &std::path::Path, args: &[&str]| {
+        std::process::Command::new(binary)
+            .env(
+                "BPFMAN_CONFIG",
+                repository().join("rust/tests/fixtures/cli.toml"),
+            )
+            .args(args)
+            .output()
+    };
+    let temp = tempfile::tempdir()?;
+    let runtime = temp.path().join("absent-runtime");
+    let root = runtime.to_str().ok_or("runtime path")?;
+    for (group, field) in [
+        ("program", "programs"),
+        ("link", "links"),
+        ("dispatcher", "dispatchers"),
+    ] {
+        for binary in [&go, &rust] {
+            let listed = run(
+                binary,
+                &["--runtime-dir", root, group, "list", "-o", "json"],
+            )?;
+            assert!(
+                listed.status.success(),
+                "{} {group}: {}",
+                binary.display(),
+                String::from_utf8_lossy(&listed.stderr)
+            );
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&listed.stdout)?,
+                serde_json::json!({ (field): [] })
+            );
+            let mut get = vec!["--runtime-dir", root, group, "get"];
+            if group == "dispatcher" {
+                get.extend(["xdp", "1", "1"]);
+            } else {
+                get.push("1");
+            }
+            let missing = run(binary, &get)?;
+            assert_eq!(
+                missing.status.code(),
+                Some(1),
+                "{} {group}: {}",
+                binary.display(),
+                String::from_utf8_lossy(&missing.stderr)
+            );
+            assert!(missing.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&missing.stderr).contains("not found"));
+            assert!(!runtime.exists());
+        }
+    }
+    Ok(())
+}
