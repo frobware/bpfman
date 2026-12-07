@@ -13,32 +13,27 @@ import (
 func (s *sqliteStore) prepareSharedMapPinStatements(ctx context.Context) error {
 	var err error
 
-	s.stmtSaveSharedMapPin, err = s.db.PrepareContext(ctx,
-		`INSERT OR IGNORE INTO shared_map_pins (map_name, program_id) VALUES (?, ?)`)
+	s.stmtSaveSharedMapPin, err = s.prepareStatement(ctx, sqlSaveSharedMapPin)
 	if err != nil {
 		return fmt.Errorf("prepare SaveSharedMapPin: %w", err)
 	}
 
-	s.stmtDeleteSharedMapPins, err = s.db.PrepareContext(ctx,
-		`DELETE FROM shared_map_pins WHERE program_id = ?`)
+	s.stmtDeleteSharedMapPins, err = s.prepareStatement(ctx, sqlDeleteSharedMapPins)
 	if err != nil {
 		return fmt.Errorf("prepare DeleteSharedMapPins: %w", err)
 	}
 
-	s.stmtListSharedMapsByProgram, err = s.db.PrepareContext(ctx,
-		`SELECT map_name FROM shared_map_pins WHERE program_id = ?`)
+	s.stmtListSharedMapsByProgram, err = s.prepareStatement(ctx, sqlListSharedMapsByProgram)
 	if err != nil {
 		return fmt.Errorf("prepare ListSharedMapsByProgram: %w", err)
 	}
 
-	s.stmtCountSharedMapRefs, err = s.db.PrepareContext(ctx,
-		`SELECT COUNT(*) FROM shared_map_pins WHERE map_name = ?`)
+	s.stmtCountSharedMapRefs, err = s.prepareStatement(ctx, sqlCountSharedMapRefs)
 	if err != nil {
 		return fmt.Errorf("prepare CountSharedMapRefs: %w", err)
 	}
 
-	s.stmtListReferencedSharedMaps, err = s.db.PrepareContext(ctx,
-		`SELECT DISTINCT map_name FROM shared_map_pins`)
+	s.stmtListReferencedSharedMaps, err = s.prepareStatement(ctx, sqlListReferencedSharedMaps)
 	if err != nil {
 		return fmt.Errorf("prepare ListReferencedSharedMaps: %w", err)
 	}

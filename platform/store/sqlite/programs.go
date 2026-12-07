@@ -164,7 +164,7 @@ func buildProgramRecord(sp *scannedProgram) (bpfman.ProgramRecord, error) {
 }
 
 // scanProgram scans a single row into a ProgramRecord struct.
-func (s *sqliteStore) scanProgram(row *sql.Row, programID kernel.ProgramID) (bpfman.ProgramRecord, error) {
+func (s *sqliteStore) scanProgram(row rowScanner, programID kernel.ProgramID) (bpfman.ProgramRecord, error) {
 	var sp scannedProgram
 	err := row.Scan(
 		&sp.programName,

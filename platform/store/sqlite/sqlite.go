@@ -3,11 +3,11 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -107,16 +107,16 @@ func msec(d time.Duration) string {
 
 // dbConn abstracts *sql.DB and *sql.Tx for query execution.
 type dbConn interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	PrepareContext(context.Context, string) (*sql.Stmt, error)
 }
 
 // sqliteStore implements platform.Store using SQLite.
 type sqliteStore struct {
-	db     *sql.DB // original connection, used for BeginTx
-	conn   dbConn  // active connection (db or tx)
-	logger *slog.Logger
+	snapshotStatements *snapshotStatements
+	db                 *sql.DB // original connection, used for BeginTx
+	conn               dbConn  // active connection (db or tx)
+	reader             *sql.DB // deferred transactions, shared with db for read-only and in-memory stores
+	logger             *slog.Logger
 
 	// txRetryBackoffs is the Go-level retry schedule for
 	// SQLITE_BUSY surfaced past SQLite's own busy_timeout. Pinned
@@ -127,83 +127,84 @@ type sqliteStore struct {
 	txRetryBackoffs []time.Duration
 
 	// Prepared statements for program operations
-	stmtGetProgram       *sql.Stmt
-	stmtSaveProgram      *sql.Stmt
-	stmtDeleteProgram    *sql.Stmt
-	stmtListPrograms     *sql.Stmt
-	stmtProgramExists    *sql.Stmt
-	stmtInsertMapSet     *sql.Stmt
-	stmtCountMapSets     *sql.Stmt
-	stmtCountMapSetUsers *sql.Stmt
-	stmtListMapSetUsers  *sql.Stmt
-	stmtMapSetExists     *sql.Stmt
-	stmtDeleteMapSet     *sql.Stmt
+	stmtGetProgram       statement
+	stmtSaveProgram      statement
+	stmtDeleteProgram    statement
+	stmtListPrograms     statement
+	stmtProgramExists    statement
+	stmtInsertMapSet     statement
+	stmtCountMapSets     statement
+	stmtCountMapSetUsers statement
+	stmtListMapSetUsers  statement
+	stmtMapSetExists     statement
+	stmtDeleteMapSet     statement
 
 	// Prepared statements for link registry operations
-	stmtDeleteLink         *sql.Stmt
-	stmtGetLinkRegistry    *sql.Stmt
-	stmtListLinks          *sql.Stmt
-	stmtListLinksByProgram *sql.Stmt
-	stmtInsertLinkRegistry *sql.Stmt
-	stmtSetLinkPinPath     *sql.Stmt
-	stmtFinaliseLink       *sql.Stmt
+	stmtDeleteLink          statement
+	stmtGetLinkRegistry     statement
+	stmtListLinks           statement
+	stmtListLinksByProgram  statement
+	stmtListAttachmentLinks statement
+	stmtInsertLinkRegistry  statement
+	stmtSetLinkPinPath      statement
+	stmtFinaliseLink        statement
 
 	// Prepared statements for TCX link queries
-	stmtListTCXLinksByInterface *sql.Stmt
+	stmtListTCXLinksByInterface statement
 
 	// Prepared statements for link detail queries
-	stmtGetTracepointDetails *sql.Stmt
-	stmtGetKprobeDetails     *sql.Stmt
-	stmtGetUprobeDetails     *sql.Stmt
-	stmtGetFentryDetails     *sql.Stmt
-	stmtGetFexitDetails      *sql.Stmt
-	stmtGetLsmDetails        *sql.Stmt
-	stmtGetXDPDetails        *sql.Stmt
-	stmtGetTCDetails         *sql.Stmt
-	stmtGetTCXDetails        *sql.Stmt
+	stmtGetTracepointDetails statement
+	stmtGetKprobeDetails     statement
+	stmtGetUprobeDetails     statement
+	stmtGetFentryDetails     statement
+	stmtGetFexitDetails      statement
+	stmtGetLsmDetails        statement
+	stmtGetXDPDetails        statement
+	stmtGetTCDetails         statement
+	stmtGetTCXDetails        statement
 
 	// Prepared statements for link detail inserts
-	stmtSaveTracepointDetails *sql.Stmt
-	stmtSaveKprobeDetails     *sql.Stmt
-	stmtSaveUprobeDetails     *sql.Stmt
-	stmtSaveFentryDetails     *sql.Stmt
-	stmtSaveFexitDetails      *sql.Stmt
-	stmtSaveLsmDetails        *sql.Stmt
-	stmtSaveXDPDetails        *sql.Stmt
-	stmtSaveTCDetails         *sql.Stmt
-	stmtSaveTCXDetails        *sql.Stmt
+	stmtSaveTracepointDetails statement
+	stmtSaveKprobeDetails     statement
+	stmtSaveUprobeDetails     statement
+	stmtSaveFentryDetails     statement
+	stmtSaveFexitDetails      statement
+	stmtSaveLsmDetails        statement
+	stmtSaveXDPDetails        statement
+	stmtSaveTCDetails         statement
+	stmtSaveTCXDetails        statement
 
 	// Prepared statements for batch link detail queries (used by ListLinks)
-	stmtListAllTracepointDetails *sql.Stmt
-	stmtListAllKprobeDetails     *sql.Stmt
-	stmtListAllUprobeDetails     *sql.Stmt
-	stmtListAllFentryDetails     *sql.Stmt
-	stmtListAllFexitDetails      *sql.Stmt
-	stmtListAllLsmDetails        *sql.Stmt
-	stmtListAllXDPDetails        *sql.Stmt
-	stmtListAllTCDetails         *sql.Stmt
-	stmtListAllTCXDetails        *sql.Stmt
+	stmtListAllTracepointDetails statement
+	stmtListAllKprobeDetails     statement
+	stmtListAllUprobeDetails     statement
+	stmtListAllFentryDetails     statement
+	stmtListAllFexitDetails      statement
+	stmtListAllLsmDetails        statement
+	stmtListAllXDPDetails        statement
+	stmtListAllTCDetails         statement
+	stmtListAllTCXDetails        statement
 
 	// Prepared statements for shared map pin operations
-	stmtSaveSharedMapPin         *sql.Stmt
-	stmtDeleteSharedMapPins      *sql.Stmt
-	stmtListSharedMapsByProgram  *sql.Stmt
-	stmtCountSharedMapRefs       *sql.Stmt
-	stmtListReferencedSharedMaps *sql.Stmt
+	stmtSaveSharedMapPin         statement
+	stmtDeleteSharedMapPins      statement
+	stmtListSharedMapsByProgram  statement
+	stmtCountSharedMapRefs       statement
+	stmtListReferencedSharedMaps statement
 
 	// Prepared statements for dispatcher operations
-	stmtGetDispatcher           *sql.Stmt
-	stmtGetXDPMembers           *sql.Stmt
-	stmtGetTCMembers            *sql.Stmt
-	stmtListDispatcherSummaries *sql.Stmt
-	stmtDeleteXDPExtLinks       *sql.Stmt
-	stmtDeleteTCExtLinks        *sql.Stmt
-	stmtUpsertDispatcher        *sql.Stmt
-	stmtInsertExtLink           *sql.Stmt
-	stmtInsertExtLinkWithID     *sql.Stmt
-	stmtInsertXDPDetail         *sql.Stmt
-	stmtInsertTCDetail          *sql.Stmt
-	stmtDeleteDispatcher        *sql.Stmt
+	stmtGetDispatcher           statement
+	stmtGetXDPMembers           statement
+	stmtGetTCMembers            statement
+	stmtListDispatcherSummaries statement
+	stmtDeleteXDPExtLinks       statement
+	stmtDeleteTCExtLinks        statement
+	stmtUpsertDispatcher        statement
+	stmtInsertExtLink           statement
+	stmtInsertExtLinkWithID     statement
+	stmtInsertXDPDetail         statement
+	stmtInsertTCDetail          statement
+	stmtDeleteDispatcher        statement
 }
 
 // New creates a new SQLite store at the given path. The writer lock
@@ -274,37 +275,26 @@ func New(ctx context.Context, dbPath string, logger *slog.Logger, writeLock lock
 // OpenExistingStore opens an existing SQLite store for read-oriented callers
 // that must not initialise, migrate, or recreate the database. The schema
 // version must already match the current code.
-func OpenExistingStore(ctx context.Context, dbPath string, logger *slog.Logger) (platform.Store, error) {
+func OpenExistingStore(ctx context.Context, dbPath string, logger *slog.Logger) (platform.ReadStore, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	logger = logger.With("component", "store", "db", dbPath)
 
-	if _, err := os.Stat(dbPath); err != nil {
-		return nil, fmt.Errorf("stat database: %w", err)
-	}
-
 	busyTimeout, txRetryBackoffs := resolveTuning(logger)
-	db, err := sql.Open(driverName, dsn(dbPath, [][2]string{
-		{"foreign_keys", "1"},
-		{"busy_timeout", strconv.FormatInt(busyTimeout.Milliseconds(), 10)},
-	})+"&_txlock=immediate")
+	db, err := openDatabaseFile(dbPath, readExisting, busyTimeout)
 	if err != nil {
-		return nil, fmt.Errorf("failed to open database: %w", err)
+		return nil, err
 	}
 
-	s := &sqliteStore{db: db, conn: db, logger: logger, txRetryBackoffs: txRetryBackoffs}
-	if err := s.checkSchemaVersion(ctx); err != nil {
+	s := &sqliteStore{db: db, conn: db, reader: db, logger: logger, txRetryBackoffs: txRetryBackoffs}
+	if err := s.readSnapshot(ctx, nil); err != nil {
 		db.Close()
 		return nil, err
 	}
-	if err := s.prepareStatements(ctx); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("failed to prepare statements for %s: %w", dbPath, err)
-	}
 
 	logger.Info("opened existing database", "path", dbPath, "busy_timeout", busyTimeout, "tx_retry_backoffs", txRetryBackoffs)
-	return s, nil
+	return &readOnlyStore{store: s}, nil
 }
 
 func newFileStoreAttempt(
@@ -314,23 +304,37 @@ func newFileStoreAttempt(
 	busyTimeout time.Duration,
 	txRetryBackoffs []time.Duration,
 ) (platform.Store, error) {
-	db, err := sql.Open(driverName, dsn(dbPath, [][2]string{
-		{"journal_mode", "WAL"},
-		{"synchronous", "NORMAL"},
-		{"foreign_keys", "1"},
-		{"busy_timeout", strconv.FormatInt(busyTimeout.Milliseconds(), 10)},
-	})+"&_txlock=immediate")
-	if err != nil {
-		return nil, fmt.Errorf("failed to open database: %w", err)
+	_, err := os.Lstat(dbPath)
+	fresh := errors.Is(err, os.ErrNotExist)
+	if fresh {
+		if err := initializeDatabaseFile(ctx, dbPath, busyTimeout, logger, func(ctx context.Context, db *sql.DB) error {
+			return (&sqliteStore{db: db, logger: logger}).migrate(ctx)
+		}); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, fmt.Errorf("inspect database file: %w", err)
 	}
 
-	s := &sqliteStore{db: db, conn: db, logger: logger, txRetryBackoffs: txRetryBackoffs}
-	if err := s.migrate(ctx); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("failed to migrate database: %w", err)
+	db, err := openDatabaseFile(dbPath, writeExisting, busyTimeout)
+	if err != nil {
+		return nil, err
 	}
-	if err := s.prepareStatements(ctx); err != nil {
+	reader, err := openDatabaseFile(dbPath, readExisting, busyTimeout)
+	if err != nil {
 		db.Close()
+		return nil, err
+	}
+	s := &sqliteStore{db: db, conn: db, reader: reader, logger: logger, txRetryBackoffs: txRetryBackoffs}
+	if !fresh {
+		if err := s.migrate(ctx); err != nil {
+			s.Close()
+			return nil, fmt.Errorf("failed to migrate database: %w", err)
+		}
+	}
+
+	if err := s.prepareStatements(ctx); err != nil {
+		s.Close()
 		return nil, fmt.Errorf("failed to prepare statements for %s: %w", dbPath, err)
 	}
 
@@ -345,7 +349,7 @@ func NewInMemory(ctx context.Context, logger *slog.Logger) (platform.Store, erro
 	}
 	logger = logger.With("component", "store", "db", ":memory:")
 
-	db, err := sql.Open(driverName, dsn(":memory:", [][2]string{{"foreign_keys", "1"}}))
+	db, err := sql.Open(driverName, ":memory:?_foreign_keys=1")
 	if err != nil {
 		return nil, fmt.Errorf("failed to open in-memory database: %w", err)
 	}
@@ -355,7 +359,7 @@ func NewInMemory(ctx context.Context, logger *slog.Logger) (platform.Store, erro
 	// env-driven retry budget so tests can exercise the retry
 	// code path under the same configuration shape.
 	_, txRetryBackoffs := resolveTuning(logger)
-	s := &sqliteStore{db: db, conn: db, logger: logger, txRetryBackoffs: txRetryBackoffs}
+	s := &sqliteStore{db: db, conn: db, reader: db, logger: logger, txRetryBackoffs: txRetryBackoffs}
 	if err := s.migrate(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to migrate database: %w", err)
@@ -372,13 +376,16 @@ func NewInMemory(ctx context.Context, logger *slog.Logger) (platform.Store, erro
 // Close closes all prepared statements and the database connection.
 func (s *sqliteStore) Close() error {
 	s.closeStatements()
+	if s.reader != nil && s.reader != s.db {
+		return errors.Join(s.reader.Close(), s.db.Close())
+	}
 	return s.db.Close()
 }
 
 // closeStatements closes all prepared statements. Each close error
 // is silently ignored because the database is about to be closed.
 func (s *sqliteStore) closeStatements() {
-	stmts := []*sql.Stmt{
+	stmts := []statement{
 		s.stmtGetProgram,
 		s.stmtSaveProgram,
 		s.stmtDeleteProgram,
@@ -394,6 +401,7 @@ func (s *sqliteStore) closeStatements() {
 		s.stmtGetLinkRegistry,
 		s.stmtListLinks,
 		s.stmtListLinksByProgram,
+		s.stmtListAttachmentLinks,
 		s.stmtInsertLinkRegistry,
 		s.stmtSetLinkPinPath,
 		s.stmtFinaliseLink,
@@ -444,9 +452,7 @@ func (s *sqliteStore) closeStatements() {
 		s.stmtDeleteDispatcher,
 	}
 	for _, stmt := range stmts {
-		if stmt != nil {
-			stmt.Close()
-		}
+		stmt.Close()
 	}
 }
 
@@ -569,85 +575,91 @@ func (s *sqliteStore) runTransactionAttempt(ctx context.Context, logger *slog.Lo
 	}()
 	defer tx.Rollback()
 
-	txStore := &sqliteStore{
-		db:     s.db,
-		conn:   tx,
-		logger: s.logger,
-		// Program statements
-		stmtGetProgram:       tx.StmtContext(ctx, s.stmtGetProgram),
-		stmtSaveProgram:      tx.StmtContext(ctx, s.stmtSaveProgram),
-		stmtDeleteProgram:    tx.StmtContext(ctx, s.stmtDeleteProgram),
-		stmtListPrograms:     tx.StmtContext(ctx, s.stmtListPrograms),
-		stmtProgramExists:    tx.StmtContext(ctx, s.stmtProgramExists),
-		stmtInsertMapSet:     tx.StmtContext(ctx, s.stmtInsertMapSet),
-		stmtCountMapSets:     tx.StmtContext(ctx, s.stmtCountMapSets),
-		stmtCountMapSetUsers: tx.StmtContext(ctx, s.stmtCountMapSetUsers),
-		stmtListMapSetUsers:  tx.StmtContext(ctx, s.stmtListMapSetUsers),
-		stmtMapSetExists:     tx.StmtContext(ctx, s.stmtMapSetExists),
-		stmtDeleteMapSet:     tx.StmtContext(ctx, s.stmtDeleteMapSet),
-		// Link registry statements
-		stmtDeleteLink:              tx.StmtContext(ctx, s.stmtDeleteLink),
-		stmtGetLinkRegistry:         tx.StmtContext(ctx, s.stmtGetLinkRegistry),
-		stmtListLinks:               tx.StmtContext(ctx, s.stmtListLinks),
-		stmtListLinksByProgram:      tx.StmtContext(ctx, s.stmtListLinksByProgram),
-		stmtInsertLinkRegistry:      tx.StmtContext(ctx, s.stmtInsertLinkRegistry),
-		stmtSetLinkPinPath:          tx.StmtContext(ctx, s.stmtSetLinkPinPath),
-		stmtFinaliseLink:            tx.StmtContext(ctx, s.stmtFinaliseLink),
-		stmtListTCXLinksByInterface: tx.StmtContext(ctx, s.stmtListTCXLinksByInterface),
-		// Link detail get statements
-		stmtGetTracepointDetails: tx.StmtContext(ctx, s.stmtGetTracepointDetails),
-		stmtGetKprobeDetails:     tx.StmtContext(ctx, s.stmtGetKprobeDetails),
-		stmtGetUprobeDetails:     tx.StmtContext(ctx, s.stmtGetUprobeDetails),
-		stmtGetFentryDetails:     tx.StmtContext(ctx, s.stmtGetFentryDetails),
-		stmtGetFexitDetails:      tx.StmtContext(ctx, s.stmtGetFexitDetails),
-		stmtGetLsmDetails:        tx.StmtContext(ctx, s.stmtGetLsmDetails),
-		stmtGetXDPDetails:        tx.StmtContext(ctx, s.stmtGetXDPDetails),
-		stmtGetTCDetails:         tx.StmtContext(ctx, s.stmtGetTCDetails),
-		stmtGetTCXDetails:        tx.StmtContext(ctx, s.stmtGetTCXDetails),
-		// Link detail save statements
-		stmtSaveTracepointDetails: tx.StmtContext(ctx, s.stmtSaveTracepointDetails),
-		stmtSaveKprobeDetails:     tx.StmtContext(ctx, s.stmtSaveKprobeDetails),
-		stmtSaveUprobeDetails:     tx.StmtContext(ctx, s.stmtSaveUprobeDetails),
-		stmtSaveFentryDetails:     tx.StmtContext(ctx, s.stmtSaveFentryDetails),
-		stmtSaveFexitDetails:      tx.StmtContext(ctx, s.stmtSaveFexitDetails),
-		stmtSaveLsmDetails:        tx.StmtContext(ctx, s.stmtSaveLsmDetails),
-		stmtSaveXDPDetails:        tx.StmtContext(ctx, s.stmtSaveXDPDetails),
-		stmtSaveTCDetails:         tx.StmtContext(ctx, s.stmtSaveTCDetails),
-		stmtSaveTCXDetails:        tx.StmtContext(ctx, s.stmtSaveTCXDetails),
-		// Batch link detail list statements
-		stmtListAllTracepointDetails: tx.StmtContext(ctx, s.stmtListAllTracepointDetails),
-		stmtListAllKprobeDetails:     tx.StmtContext(ctx, s.stmtListAllKprobeDetails),
-		stmtListAllUprobeDetails:     tx.StmtContext(ctx, s.stmtListAllUprobeDetails),
-		stmtListAllFentryDetails:     tx.StmtContext(ctx, s.stmtListAllFentryDetails),
-		stmtListAllFexitDetails:      tx.StmtContext(ctx, s.stmtListAllFexitDetails),
-		stmtListAllLsmDetails:        tx.StmtContext(ctx, s.stmtListAllLsmDetails),
-		stmtListAllXDPDetails:        tx.StmtContext(ctx, s.stmtListAllXDPDetails),
-		stmtListAllTCDetails:         tx.StmtContext(ctx, s.stmtListAllTCDetails),
-		stmtListAllTCXDetails:        tx.StmtContext(ctx, s.stmtListAllTCXDetails),
-		// Shared map pin statements
-		stmtSaveSharedMapPin:         tx.StmtContext(ctx, s.stmtSaveSharedMapPin),
-		stmtDeleteSharedMapPins:      tx.StmtContext(ctx, s.stmtDeleteSharedMapPins),
-		stmtListSharedMapsByProgram:  tx.StmtContext(ctx, s.stmtListSharedMapsByProgram),
-		stmtCountSharedMapRefs:       tx.StmtContext(ctx, s.stmtCountSharedMapRefs),
-		stmtListReferencedSharedMaps: tx.StmtContext(ctx, s.stmtListReferencedSharedMaps),
-		// Dispatcher statements
-		stmtGetDispatcher:           tx.StmtContext(ctx, s.stmtGetDispatcher),
-		stmtGetXDPMembers:           tx.StmtContext(ctx, s.stmtGetXDPMembers),
-		stmtGetTCMembers:            tx.StmtContext(ctx, s.stmtGetTCMembers),
-		stmtListDispatcherSummaries: tx.StmtContext(ctx, s.stmtListDispatcherSummaries),
-		stmtDeleteXDPExtLinks:       tx.StmtContext(ctx, s.stmtDeleteXDPExtLinks),
-		stmtDeleteTCExtLinks:        tx.StmtContext(ctx, s.stmtDeleteTCExtLinks),
-		stmtUpsertDispatcher:        tx.StmtContext(ctx, s.stmtUpsertDispatcher),
-		stmtInsertExtLink:           tx.StmtContext(ctx, s.stmtInsertExtLink),
-		stmtInsertExtLinkWithID:     tx.StmtContext(ctx, s.stmtInsertExtLinkWithID),
-		stmtInsertXDPDetail:         tx.StmtContext(ctx, s.stmtInsertXDPDetail),
-		stmtInsertTCDetail:          tx.StmtContext(ctx, s.stmtInsertTCDetail),
-		stmtDeleteDispatcher:        tx.StmtContext(ctx, s.stmtDeleteDispatcher),
-	}
+	txStore := s.bindTransaction(ctx, tx)
 
 	if err := fn(txStore); err != nil {
 		return err
 	}
 
 	return tx.Commit()
+}
+
+func (s *sqliteStore) bindTransaction(ctx context.Context, tx *sql.Tx) *sqliteStore {
+	return &sqliteStore{
+		db:     s.db,
+		conn:   tx,
+		logger: s.logger,
+		// Program statements
+		stmtGetProgram:       s.stmtGetProgram.bind(ctx, tx),
+		stmtSaveProgram:      s.stmtSaveProgram.bind(ctx, tx),
+		stmtDeleteProgram:    s.stmtDeleteProgram.bind(ctx, tx),
+		stmtListPrograms:     s.stmtListPrograms.bind(ctx, tx),
+		stmtProgramExists:    s.stmtProgramExists.bind(ctx, tx),
+		stmtInsertMapSet:     s.stmtInsertMapSet.bind(ctx, tx),
+		stmtCountMapSets:     s.stmtCountMapSets.bind(ctx, tx),
+		stmtCountMapSetUsers: s.stmtCountMapSetUsers.bind(ctx, tx),
+		stmtListMapSetUsers:  s.stmtListMapSetUsers.bind(ctx, tx),
+		stmtMapSetExists:     s.stmtMapSetExists.bind(ctx, tx),
+		stmtDeleteMapSet:     s.stmtDeleteMapSet.bind(ctx, tx),
+		// Link registry statements
+		stmtDeleteLink:              s.stmtDeleteLink.bind(ctx, tx),
+		stmtGetLinkRegistry:         s.stmtGetLinkRegistry.bind(ctx, tx),
+		stmtListLinks:               s.stmtListLinks.bind(ctx, tx),
+		stmtListLinksByProgram:      s.stmtListLinksByProgram.bind(ctx, tx),
+		stmtListAttachmentLinks:     s.stmtListAttachmentLinks.bind(ctx, tx),
+		stmtInsertLinkRegistry:      s.stmtInsertLinkRegistry.bind(ctx, tx),
+		stmtSetLinkPinPath:          s.stmtSetLinkPinPath.bind(ctx, tx),
+		stmtFinaliseLink:            s.stmtFinaliseLink.bind(ctx, tx),
+		stmtListTCXLinksByInterface: s.stmtListTCXLinksByInterface.bind(ctx, tx),
+		// Link detail get statements
+		stmtGetTracepointDetails: s.stmtGetTracepointDetails.bind(ctx, tx),
+		stmtGetKprobeDetails:     s.stmtGetKprobeDetails.bind(ctx, tx),
+		stmtGetUprobeDetails:     s.stmtGetUprobeDetails.bind(ctx, tx),
+		stmtGetFentryDetails:     s.stmtGetFentryDetails.bind(ctx, tx),
+		stmtGetFexitDetails:      s.stmtGetFexitDetails.bind(ctx, tx),
+		stmtGetLsmDetails:        s.stmtGetLsmDetails.bind(ctx, tx),
+		stmtGetXDPDetails:        s.stmtGetXDPDetails.bind(ctx, tx),
+		stmtGetTCDetails:         s.stmtGetTCDetails.bind(ctx, tx),
+		stmtGetTCXDetails:        s.stmtGetTCXDetails.bind(ctx, tx),
+		// Link detail save statements
+		stmtSaveTracepointDetails: s.stmtSaveTracepointDetails.bind(ctx, tx),
+		stmtSaveKprobeDetails:     s.stmtSaveKprobeDetails.bind(ctx, tx),
+		stmtSaveUprobeDetails:     s.stmtSaveUprobeDetails.bind(ctx, tx),
+		stmtSaveFentryDetails:     s.stmtSaveFentryDetails.bind(ctx, tx),
+		stmtSaveFexitDetails:      s.stmtSaveFexitDetails.bind(ctx, tx),
+		stmtSaveLsmDetails:        s.stmtSaveLsmDetails.bind(ctx, tx),
+		stmtSaveXDPDetails:        s.stmtSaveXDPDetails.bind(ctx, tx),
+		stmtSaveTCDetails:         s.stmtSaveTCDetails.bind(ctx, tx),
+		stmtSaveTCXDetails:        s.stmtSaveTCXDetails.bind(ctx, tx),
+		// Batch link detail list statements
+		stmtListAllTracepointDetails: s.stmtListAllTracepointDetails.bind(ctx, tx),
+		stmtListAllKprobeDetails:     s.stmtListAllKprobeDetails.bind(ctx, tx),
+		stmtListAllUprobeDetails:     s.stmtListAllUprobeDetails.bind(ctx, tx),
+		stmtListAllFentryDetails:     s.stmtListAllFentryDetails.bind(ctx, tx),
+		stmtListAllFexitDetails:      s.stmtListAllFexitDetails.bind(ctx, tx),
+		stmtListAllLsmDetails:        s.stmtListAllLsmDetails.bind(ctx, tx),
+		stmtListAllXDPDetails:        s.stmtListAllXDPDetails.bind(ctx, tx),
+		stmtListAllTCDetails:         s.stmtListAllTCDetails.bind(ctx, tx),
+		stmtListAllTCXDetails:        s.stmtListAllTCXDetails.bind(ctx, tx),
+		// Shared map pin statements
+		stmtSaveSharedMapPin:         s.stmtSaveSharedMapPin.bind(ctx, tx),
+		stmtDeleteSharedMapPins:      s.stmtDeleteSharedMapPins.bind(ctx, tx),
+		stmtListSharedMapsByProgram:  s.stmtListSharedMapsByProgram.bind(ctx, tx),
+		stmtCountSharedMapRefs:       s.stmtCountSharedMapRefs.bind(ctx, tx),
+		stmtListReferencedSharedMaps: s.stmtListReferencedSharedMaps.bind(ctx, tx),
+		// Dispatcher statements
+		stmtGetDispatcher:           s.stmtGetDispatcher.bind(ctx, tx),
+		stmtGetXDPMembers:           s.stmtGetXDPMembers.bind(ctx, tx),
+		stmtGetTCMembers:            s.stmtGetTCMembers.bind(ctx, tx),
+		stmtListDispatcherSummaries: s.stmtListDispatcherSummaries.bind(ctx, tx),
+		stmtDeleteXDPExtLinks:       s.stmtDeleteXDPExtLinks.bind(ctx, tx),
+		stmtDeleteTCExtLinks:        s.stmtDeleteTCExtLinks.bind(ctx, tx),
+		stmtUpsertDispatcher:        s.stmtUpsertDispatcher.bind(ctx, tx),
+		stmtInsertExtLink:           s.stmtInsertExtLink.bind(ctx, tx),
+		stmtInsertExtLinkWithID:     s.stmtInsertExtLinkWithID.bind(ctx, tx),
+		stmtInsertXDPDetail:         s.stmtInsertXDPDetail.bind(ctx, tx),
+		stmtInsertTCDetail:          s.stmtInsertTCDetail.bind(ctx, tx),
+		stmtDeleteDispatcher:        s.stmtDeleteDispatcher.bind(ctx, tx),
+	}
+
 }

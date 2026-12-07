@@ -417,6 +417,28 @@ Go shell executable prerequisite. `make rust-check` passed with the Rust
 shell selected, including all 92 real-kernel tests and the fixture cleanup
 check.
 
+In a global kernel link scan, a link still being created can return
+`EAGAIN` when opened by ID. The Go adapter advances past that ID so the
+scan still observes later attached links.
+Go's attachment-filtered program listing reads selected records and their
+link identities in one SQLite snapshot, then checks the recorded link IDs
+after the read transaction closes. Global link inventory retains the scan.
+The Go store initializes a staged database under the runtime writer lock,
+checkpoints and closes it, then publishes the finished file atomically.
+Reader and writer pools both require an existing file.
+On a fresh Go runtime, program, link, and dispatcher lists return empty
+managed inventories, and lookups by ID or key report a missing record.
+`program list --all` can still report kernel programs.
+Go CLI observations validate the schema and read their rows in the same
+SQLite snapshot before observing the kernel. Each snapshot prepares SQL on
+first use and reuses those statements until the transaction ends. A reader
+that detects an older schema, including the supported pre-Goose baseline,
+waits for the runtime writer lock and retries the read. Only writers run
+migrations.
+
+The Go driver bundles SQLite 3.51.3. The concurrent WAL open and close
+deadlock in SQLite 3.51.1 was fixed in 3.51.2.
+
 ## Typestate and internal invariants
 
 The normal driver path carries distinct `Parsed`, `Expanded`, `Checked`, and

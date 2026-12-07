@@ -1,8 +1,13 @@
 package sqlite
 
 import (
+	"database/sql"
 	"errors"
-	"strings"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"time"
 
 	sqlite3 "github.com/mattn/go-sqlite3"
 )
@@ -13,6 +18,46 @@ import (
 // project requires anyway: the bpfman-ns transport uses a C
 // constructor, so CGO_ENABLED=1 is mandatory.
 const driverName = "sqlite3"
+
+type databaseAccess uint8
+
+const (
+	readExisting databaseAccess = iota
+	writeExisting
+	initializeStaged
+)
+
+// openDatabaseFile configures pooled connections to an existing database.
+// Read transactions stay deferred. Writers reserve their slot at BEGIN.
+func openDatabaseFile(path string, access databaseAccess, busyTimeout time.Duration) (*sql.DB, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve database path: %w", err)
+	}
+	params := url.Values{
+		"mode":          {"ro"},
+		"_busy_timeout": {strconv.FormatInt(busyTimeout.Milliseconds(), 10)},
+		"_foreign_keys": {"1"},
+	}
+	if access != readExisting {
+		params.Set("mode", "rw")
+		params.Set("_txlock", "immediate")
+	}
+	switch access {
+	case initializeStaged:
+		params.Set("_journal_mode", "WAL")
+		params.Set("_synchronous", "FULL")
+	case writeExisting:
+		params.Set("_journal_mode", "WAL")
+		params.Set("_synchronous", "NORMAL")
+	}
+	location := url.URL{Scheme: "file", Path: absolute, RawQuery: params.Encode()}
+	db, err := sql.Open(driverName, location.String())
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	return db, nil
+}
 
 // isBusyError reports whether err carries a SQLite SQLITE_BUSY
 // condition (any primary or extended code that shares the
@@ -26,20 +71,4 @@ func isBusyError(err error) bool {
 		return false
 	}
 	return sqliteErr.Code == sqlite3.ErrBusy
-}
-
-// dsn builds a mattn/go-sqlite3 DSN from a path and pragma key-value
-// pairs. Each pair is formatted as _key=value in the query string.
-func dsn(path string, pragmas [][2]string) string {
-	var s strings.Builder
-	s.WriteString(path)
-	for i, p := range pragmas {
-		if i == 0 {
-			s.WriteString("?")
-		} else {
-			s.WriteString("&")
-		}
-		s.WriteString("_" + p[0] + "=" + p[1])
-	}
-	return s.String()
 }

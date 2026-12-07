@@ -43,3 +43,16 @@ func newManagerWithImagePuller(ctx context.Context, cli *cmdruntime.CLI, puller 
 
 	return mgr, cleanup, nil
 }
+
+// newReadManager opens an existing runtime for a read command.
+func newReadManager(ctx context.Context, cli *cmdruntime.CLI) (*manager.Observations, func() error, error) {
+	layout, err := cli.Layout()
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid runtime directory: %w", err)
+	}
+	opened, err := runtimestate.OpenExisting(ctx, layout, cli.Logger(), cli.LockTimeout)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open runtime: %w", err)
+	}
+	return manager.NewObservations(opened.FS, opened.Store, opened.Kernel, cli.Logger()), opened.Close, nil
+}

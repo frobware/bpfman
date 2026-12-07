@@ -2,13 +2,14 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"embed"
 	"errors"
 	"fmt"
 	"io/fs"
 
+	sqlite3 "github.com/mattn/go-sqlite3"
 	"github.com/pressly/goose/v3"
-	"github.com/pressly/goose/v3/database"
 )
 
 // migrationsFS holds the ordered SQL migrations applied to the store.
@@ -21,12 +22,15 @@ import (
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
-// errSchemaVersionMismatch reports that the on-disk schema version is
+// ErrSchemaVersionMismatch reports that the on-disk schema version is
 // not the version this build expects. The database is never deleted to
 // resolve a mismatch: doing so would orphan the BPF programs, pins, and
 // links the database is the only record of. A mismatch is surfaced to
 // the caller, not silently repaired by wiping live state.
-var errSchemaVersionMismatch = errors.New("schema version mismatch")
+var ErrSchemaVersionMismatch = errors.New("schema version mismatch")
+
+// ErrSchemaUpgradeRequired signals a readable schema older than this build.
+var ErrSchemaUpgradeRequired = errors.New("schema upgrade required")
 
 // migrationProvider builds a goose provider over the embedded
 // migrations bound to the store's database handle. goose is silenced so
@@ -69,7 +73,7 @@ func (s *sqliteStore) migrate(ctx context.Context) error {
 	}
 
 	if current > target {
-		return fmt.Errorf("%w: database is at version %d, newer than this build supports (%d); refusing to open", errSchemaVersionMismatch, current, target)
+		return fmt.Errorf("%w: database is at version %d, newer than this build supports (%d); refusing to open", ErrSchemaVersionMismatch, current, target)
 	}
 
 	results, err := provider.Up(ctx)
@@ -97,20 +101,68 @@ func (s *sqliteStore) checkSchemaVersion(ctx context.Context) error {
 
 	target := latestMigrationVersion(provider)
 
-	versionStore, err := database.NewStore(goose.DialectSQLite3, goose.DefaultTablename)
+	// Read the same version as Goose's SQLite dialect without initializing
+	// its ledger or leaving the transaction that owns the snapshot.
+	stmt, err := s.prepareStatement(ctx, sqlReadSchemaVersion)
 	if err != nil {
-		return fmt.Errorf("create version store: %w", err)
+		return s.schemaReadError(ctx, target, err)
 	}
-
-	current, err := versionStore.GetLatestVersion(ctx, s.db)
+	defer stmt.Close()
+	var version sql.NullInt64
+	err = stmt.QueryRowContext(ctx).Scan(&version)
 	if err != nil {
-		return fmt.Errorf("%w: cannot read schema version (database not initialised?): %w", errSchemaVersionMismatch, err)
+		return s.schemaReadError(ctx, target, err)
 	}
+	if !version.Valid {
+		return fmt.Errorf("%w: migration ledger contains no version", ErrSchemaVersionMismatch)
+	}
+	current := version.Int64
 
-	if current != target {
-		return fmt.Errorf("%w: have %d, want %d", errSchemaVersionMismatch, current, target)
+	if current < target {
+		return fmt.Errorf("%w: %w: have %d, want %d", ErrSchemaVersionMismatch, ErrSchemaUpgradeRequired, current, target)
+	}
+	if current > target {
+		return fmt.Errorf("%w: have %d, want %d", ErrSchemaVersionMismatch, current, target)
 	}
 	return nil
+}
+
+func (s *sqliteStore) schemaReadError(ctx context.Context, target int64, err error) error {
+	var sqliteErr sqlite3.Error
+	if errors.As(err, &sqliteErr) && sqliteErr.Code == sqlite3.ErrError {
+		legacy, probeErr := s.isLegacySchema(ctx)
+		if probeErr != nil {
+			return fmt.Errorf("%w: inspect unversioned schema: %w", ErrSchemaVersionMismatch, probeErr)
+		}
+		if legacy {
+			return fmt.Errorf("%w: %w: legacy schema, want %d", ErrSchemaVersionMismatch, ErrSchemaUpgradeRequired, target)
+		}
+	}
+	return fmt.Errorf("%w: cannot read schema version (database not initialised?): %w", ErrSchemaVersionMismatch, err)
+}
+
+// The last pre-Goose schema stamped user_version 16 and had the baseline
+// program and link tables. Check both the marker and those tables before
+// treating a missing migration ledger as an older schema.
+func (s *sqliteStore) isLegacySchema(ctx context.Context) (bool, error) {
+	const legacyVersion = 16
+	var version int
+	var hasLedger bool
+	stmt, err := s.prepareStatement(ctx, sqlReadLegacySchemaMarker)
+	if err != nil {
+		return false, err
+	}
+	defer stmt.Close()
+	err = stmt.QueryRowContext(ctx, goose.DefaultTablename).Scan(&version, &hasLedger)
+	if err != nil || hasLedger || version != legacyVersion {
+		return false, err
+	}
+
+	baseline, err := s.conn.PrepareContext(ctx, sqlCheckLegacyBaseline)
+	if err != nil {
+		return false, err
+	}
+	return true, baseline.Close()
 }
 
 // latestMigrationVersion returns the highest version among the embedded

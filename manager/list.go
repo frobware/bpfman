@@ -3,6 +3,7 @@ package manager
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,9 +46,26 @@ func (e ErrProgramRequiresReconciliation) Unwrap() error {
 // filesystem enrichment. Returns the canonical bpfman.Program type
 // with Record (from store) and Status (from kernel enumeration,
 // filesystem checks, links, and maps with pin correlation).
-func (m *Manager) Get(ctx context.Context, programID kernel.ProgramID) (bpfman.Program, error) {
-	// Fetch program from store
-	metadata, err := m.store.Get(ctx, programID)
+func (m *Observations) Get(ctx context.Context, programID kernel.ProgramID) (bpfman.Program, error) {
+	var metadata bpfman.ProgramRecord
+	var storedLinks []bpfman.LinkRecord
+	var records map[kernel.ProgramID]bpfman.ProgramRecord
+	err := m.store.ReadSnapshot(ctx, func(reader platform.ObservationReader) error {
+		var err error
+		metadata, err = reader.Get(ctx, programID)
+		if err != nil {
+			return err
+		}
+		storedLinks, err = reader.ListLinksByProgram(ctx, programID)
+		if err != nil {
+			return fmt.Errorf("list links: %w", err)
+		}
+		records, err = reader.List(ctx)
+		if err != nil {
+			return fmt.Errorf("list programs for map users: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return bpfman.Program{}, err
 	}
@@ -61,26 +79,13 @@ func (m *Manager) Get(ctx context.Context, programID kernel.ProgramID) (bpfman.P
 		}
 	}
 
-	// Fetch links from store (records with details)
-	storedLinks, err := m.store.ListLinksByProgram(ctx, programID)
-	if err != nil {
-		return bpfman.Program{}, fmt.Errorf("list links: %w", err)
-	}
-
 	bpffs := m.rt.BPFFS()
 	scanner := bpffs.Scanner()
 	bc := m.rt.Bytecode()
 
 	// Build links with spec + status
 	var links []bpfman.Link
-	for _, sl := range storedLinks {
-		// Fetch full record with details for this link
-		record, err := m.store.GetLink(ctx, sl.ID)
-		if err != nil {
-			m.logger.WarnContext(ctx, "failed to get link details", "link_id", sl.ID, "error", err)
-			record = sl // Use summary record without details
-		}
-
+	for _, record := range storedLinks {
 		link := bpfman.Link{
 			Record: record,
 		}
@@ -216,11 +221,6 @@ func (m *Manager) Get(ctx context.Context, programID kernel.ProgramID) (bpfman.P
 			Maps:     mapStatuses,
 		},
 	}
-	records, err := m.store.List(ctx)
-	if err != nil {
-		return bpfman.Program{}, fmt.Errorf("list programs for map users: %w", err)
-	}
-
 	prog.Status.MapUsedBy = inspect.MapSetMembers(records)[programID]
 	return prog, nil
 }
@@ -238,12 +238,18 @@ func (m *Manager) Snapshot(ctx context.Context) (*inspect.Observation, error) {
 
 // ListLinks returns all managed links (records only).
 // Optional LinkListOption arguments filter the results.
-func (m *Manager) ListLinks(ctx context.Context, opts ...bpfman.LinkListOption) ([]bpfman.LinkRecord, error) {
-	links, err := m.store.ListLinks(ctx)
+func (m *Observations) ListLinks(ctx context.Context, opts ...bpfman.LinkListOption) ([]bpfman.LinkRecord, error) {
+	links, err := readObservation(ctx, m.store, func(reader platform.ObservationReader) ([]bpfman.LinkRecord, error) {
+		return reader.ListLinks(ctx)
+	})
 	if err != nil {
 		return nil, err
 	}
 
+	return filterLinkRecords(links, opts), nil
+}
+
+func filterLinkRecords(links []bpfman.LinkRecord, opts []bpfman.LinkListOption) []bpfman.LinkRecord {
 	filter := bpfman.ApplyLinkListOptions(opts...)
 
 	// Initialise non-nil so an empty result is len()==0 rather than
@@ -258,7 +264,53 @@ func (m *Manager) ListLinks(ctx context.Context, opts ...bpfman.LinkListOption) 
 			result = append(result, link)
 		}
 	}
-	return result, nil
+	return result
+}
+
+// ListLinkEntries reads links and, when requested, owning-program data
+// from the same schema snapshot for filtering and display. A nil owner filter
+// accepts all link owners.
+func (m *Observations) ListLinkEntries(ctx context.Context, ownerFilter func(bpfman.ProgramRecord) bool, linkOpts []bpfman.LinkListOption, displayPrograms bool) ([]bpfman.LinkRecord, []bpfman.ProgramListEntry, error) {
+	var links []bpfman.LinkRecord
+	var programs map[kernel.ProgramID]bpfman.ProgramRecord
+	err := m.store.ReadSnapshot(ctx, func(reader platform.ObservationReader) error {
+		var err error
+		links, err = reader.ListLinks(ctx)
+		if err != nil || len(links) == 0 || (!displayPrograms && ownerFilter == nil) {
+			return err
+		}
+		programs, err = reader.List(ctx)
+		return err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	links = filterLinkRecords(links, linkOpts)
+	if ownerFilter != nil {
+		links = slices.DeleteFunc(links, func(link bpfman.LinkRecord) bool {
+			record, ok := programs[link.ProgramID]
+			return !ok || !ownerFilter(record)
+		})
+	}
+
+	var entries []bpfman.ProgramListEntry
+	if displayPrograms {
+		for _, link := range links {
+			record, ok := programs[link.ProgramID]
+			if !ok {
+				continue
+			}
+			delete(programs, link.ProgramID)
+			program := bpfman.Program{Record: record}
+			if record.Meta.Name == "" {
+				if observed, err := m.kernel.GetProgramByID(ctx, record.ProgramID); err == nil {
+					program.Status.Kernel = &observed
+				}
+			}
+			entries = append(entries, managedProgramEntry(program))
+		}
+	}
+	return links, entries, ctx.Err()
 }
 
 // ListLinksScopedToPrograms lists links whose owning program matches the
@@ -298,14 +350,18 @@ func (m *Manager) ListLinksByProgram(ctx context.Context, programID kernel.Progr
 }
 
 // ListDispatcherSummaries returns lightweight summaries of all dispatchers.
-func (m *Manager) ListDispatcherSummaries(ctx context.Context) ([]platform.DispatcherSummary, error) {
-	return m.store.ListDispatcherSummaries(ctx)
+func (m *Observations) ListDispatcherSummaries(ctx context.Context) ([]platform.DispatcherSummary, error) {
+	return readObservation(ctx, m.store, func(reader platform.ObservationReader) ([]platform.DispatcherSummary, error) {
+		return reader.ListDispatcherSummaries(ctx)
+	})
 }
 
 // GetDispatcherSnapshot retrieves the full dispatcher snapshot for the
 // given key.
-func (m *Manager) GetDispatcherSnapshot(ctx context.Context, key dispatcher.Key) (platform.DispatcherSnapshot, error) {
-	return m.store.GetDispatcherSnapshot(ctx, key)
+func (m *Observations) GetDispatcherSnapshot(ctx context.Context, key dispatcher.Key) (platform.DispatcherSnapshot, error) {
+	return readObservation(ctx, m.store, func(reader platform.ObservationReader) (platform.DispatcherSnapshot, error) {
+		return reader.GetDispatcherSnapshot(ctx, key)
+	})
 }
 
 // DeleteDispatcherSnapshot removes a dispatcher and all its extension
@@ -324,13 +380,42 @@ func (m *Manager) GetLink(ctx context.Context, linkID bpfman.LinkID) (bpfman.Lin
 }
 
 // GetLinkInfo retrieves a link with presence information across store, kernel, and filesystem.
-func (m *Manager) GetLinkInfo(ctx context.Context, linkID bpfman.LinkID) (inspect.LinkInfo, error) {
-	scanner := m.rt.BPFFS().Scanner()
-	info, err := inspect.GetLink(ctx, m.store, m.kernel, scanner, linkID)
+func (m *Observations) GetLinkInfo(ctx context.Context, linkID bpfman.LinkID) (inspect.LinkInfo, error) {
+	info, _, err := m.GetLinkInfoWithProgram(ctx, linkID, false)
+	return info, err
+}
+
+// GetLinkInfoWithProgram reads the link and its optional display name together.
+func (m *Observations) GetLinkInfoWithProgram(ctx context.Context, linkID bpfman.LinkID, includeName bool) (inspect.LinkInfo, string, error) {
+	var record bpfman.LinkRecord
+	var name string
+	err := m.store.ReadSnapshot(ctx, func(reader platform.ObservationReader) error {
+		var err error
+		record, err = reader.GetLink(ctx, linkID)
+		if errors.Is(err, platform.ErrRecordNotFound) {
+			return inspect.ErrNotFound
+		}
+		if err != nil || !includeName {
+			return err
+		}
+		program, err := reader.Get(ctx, record.ProgramID)
+		name = program.Meta.Name
+		return err
+	})
 	if err != nil {
-		return info, err
+		return inspect.LinkInfo{}, "", err
 	}
-	return info, nil
+	return inspect.ObserveLink(ctx, record, m.kernel, m.rt.BPFFS().Scanner()), name, nil
+}
+
+func readObservation[T any](ctx context.Context, store platform.ObservationStore, read func(platform.ObservationReader) (T, error)) (T, error) {
+	var value T
+	err := store.ReadSnapshot(ctx, func(reader platform.ObservationReader) error {
+		var err error
+		value, err = read(reader)
+		return err
+	})
+	return value, err
 }
 
 // ProgramName returns the stored name of a program by id. It reads only
@@ -455,14 +540,22 @@ func (m *Manager) ListPrograms(ctx context.Context, opts ...bpfman.ListOption) (
 // The snapshot already enumerates every kernel program and tags its
 // presence, so including kernel-only rows reuses data already
 // collected: there is no second kernel walk and no per-program lookup.
-func (m *Manager) ListProgramEntries(ctx context.Context, opts ...bpfman.ListOption) (bpfman.ProgramListResult, error) {
+func (m *Observations) ListProgramEntries(ctx context.Context, opts ...bpfman.ListOption) (bpfman.ProgramListResult, error) {
 	filter := bpfman.ApplyListOptions(opts...)
+	if attached, specified := filter.AttachmentSelection(); specified {
+		return m.listProgramEntriesByAttachment(ctx, filter.MatchesRecord, attached)
+	}
 
-	scanner := m.rt.BPFFS().Scanner()
-	obs, err := inspect.Snapshot(ctx, m.store, m.kernel, scanner)
+	var records inspect.StoreRecords
+	err := m.store.ReadSnapshot(ctx, func(reader platform.ObservationReader) error {
+		var err error
+		records, err = inspect.ReadStoreRecords(ctx, reader)
+		return err
+	})
 	if err != nil {
 		return bpfman.ProgramListResult{}, fmt.Errorf("snapshot: %w", err)
 	}
+	obs := inspect.Observe(ctx, records, m.kernel, m.rt.BPFFS().Scanner())
 
 	entries := []bpfman.ProgramListEntry{}
 	for _, row := range obs.Programs {
@@ -489,6 +582,26 @@ func (m *Manager) ListProgramEntries(ctx context.Context, opts ...bpfman.ListOpt
 		return cmp.Compare(a.ProgramID, b.ProgramID)
 	})
 
+	return bpfman.ProgramListResult{Programs: entries}, nil
+}
+
+// ListUnmanagedProgramEntries lists kernel programs when no managed store exists.
+func ListUnmanagedProgramEntries(ctx context.Context, source platform.KernelSource, opts ...bpfman.ListOption) (bpfman.ProgramListResult, error) {
+	filter := bpfman.ApplyListOptions(opts...)
+	entries := []bpfman.ProgramListEntry{}
+	if filter.IncludeUnmanaged() {
+		for program, err := range source.Programs(ctx) {
+			if err == nil && filter.MatchesKernelOnly(program.ProgramType) {
+				entries = append(entries, kernelOnlyProgramEntry(program))
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return bpfman.ProgramListResult{}, err
+	}
+	slices.SortFunc(entries, func(a, b bpfman.ProgramListEntry) int {
+		return cmp.Compare(a.ProgramID, b.ProgramID)
+	})
 	return bpfman.ProgramListResult{Programs: entries}, nil
 }
 

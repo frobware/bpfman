@@ -240,7 +240,7 @@ func TestMigrateRefusesNewerDatabaseWithoutWipe(t *testing.T) {
 
 	err = openStore(ctx, dbPath, lockPath)
 	require.Error(t, err)
-	require.ErrorIs(t, err, errSchemaVersionMismatch)
+	require.ErrorIs(t, err, ErrSchemaVersionMismatch)
 
 	db := openRaw(t, dbPath)
 	require.Equal(t, 1, countRows(t, ctx, db, "map_sets"), "data must be left intact on refusal")
@@ -291,4 +291,20 @@ func TestForwardMigrationPreservesData(t *testing.T) {
 	// The new column must exist and be writable.
 	_, err = db.ExecContext(ctx, "UPDATE map_sets SET notes = 'hello' WHERE id = 1")
 	require.NoError(t, err)
+}
+
+func TestReadStoreRejectsLegacyMarkerWithoutBaseline(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "store.db")
+	db := openRaw(t, path)
+	_, err := db.ExecContext(ctx, "PRAGMA user_version = 16")
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	store, err := OpenExistingStore(ctx, path, slog.New(slog.DiscardHandler))
+	require.Nil(t, store)
+	require.ErrorIs(t, err, ErrSchemaVersionMismatch)
+	require.NotErrorIs(t, err, ErrSchemaUpgradeRequired)
 }

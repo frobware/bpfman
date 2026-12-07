@@ -27,6 +27,7 @@ func OpIDFromContext(ctx context.Context) uint64 {
 
 // Manager orchestrates BPF program management using fetch/compute/execute.
 type Manager struct {
+	*Observations
 	rt               fs.Runtime
 	store            platform.Store
 	kernel           platform.KernelOperations
@@ -66,6 +67,7 @@ func New(
 	}
 
 	return &Manager{
+		Observations:     NewObservations(rt, store, kernel, logger),
 		rt:               rt,
 		store:            store,
 		kernel:           kernel,
@@ -74,6 +76,22 @@ func New(
 		executor:         newExecutor(store, kernel, rt.Bytecode(), rt.BPFFS(), logger),
 		logger:           logger.With("component", "manager"),
 	}, nil
+}
+
+// Observations provides runtime reads without mutation capabilities.
+type Observations struct {
+	rt     fs.Runtime
+	store  platform.ObservationStore
+	kernel platform.KernelSource
+	logger *slog.Logger
+}
+
+// NewObservations creates the read interface used by the CLI and manager.
+func NewObservations(rt fs.Runtime, store platform.ObservationStore, kernel platform.KernelSource, logger *slog.Logger) *Observations {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Observations{rt: rt, store: store, kernel: kernel, logger: logger.With("component", "manager")}
 }
 
 // Layout returns the filesystem layout.

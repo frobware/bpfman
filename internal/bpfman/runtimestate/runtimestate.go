@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"time"
 
 	"github.com/bpfman/bpfman/fs"
@@ -18,9 +19,8 @@ import (
 	"github.com/bpfman/bpfman/platform/store/sqlite"
 )
 
-// Mutable is bpfman's opened runtime state for callers that may
-// mutate it.
-type Mutable struct {
+// Runtime contains the adapters for an opened bpfman runtime.
+type Runtime struct {
 	// FS is the ensured runtime filesystem, including the bpffs mount.
 	FS fs.Runtime
 
@@ -43,14 +43,14 @@ type Mutable struct {
 // exposes observations, not store mutation.
 type SnapshotReader struct {
 	fs     fs.Runtime
-	store  inspect.StoreLister
+	store  platform.ReadStore
 	kernel inspect.KernelLister
 	close  func() error
 }
 
 // OpenMutable opens runtime state for callers that are allowed to
 // create, migrate, or recreate the store while holding the writer lock.
-func OpenMutable(ctx context.Context, layout fs.Layout, logger *slog.Logger, lockTimeout time.Duration) (*Mutable, error) {
+func OpenMutable(ctx context.Context, layout fs.Layout, logger *slog.Logger, lockTimeout time.Duration) (*Runtime, error) {
 	if !layout.Valid() {
 		return nil, errors.New("invalid runtime layout")
 	}
@@ -66,12 +66,88 @@ func OpenMutable(ctx context.Context, layout fs.Layout, logger *slog.Logger, loc
 		return nil, err
 	}
 
-	opened, err := finishMutableOpen(layout, logger, store)
+	opened, err := finishOpen(layout, logger, store)
 	if err != nil {
 		store.Close()
 		return nil, err
 	}
 	return opened, nil
+}
+
+// ErrUninitialized indicates that no database was present on admission.
+var ErrUninitialized = errors.New("runtime database does not exist")
+
+// ReadRuntime contains the adapters used by runtime read commands.
+type ReadRuntime struct {
+	FS     fs.Runtime
+	Store  platform.ReadStore
+	Kernel platform.KernelSource
+}
+
+func (r *ReadRuntime) Close() error { return r.Store.Close() }
+
+// OpenExisting opens runtime state for read commands without initializing the store.
+func OpenExisting(ctx context.Context, layout fs.Layout, logger *slog.Logger, lockTimeout time.Duration) (*ReadRuntime, error) {
+	if !layout.Valid() {
+		return nil, errors.New("invalid runtime layout")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(layout.DBPath()); errors.Is(err, os.ErrNotExist) {
+		return nil, ErrUninitialized
+	} else if err != nil {
+		return nil, fmt.Errorf("inspect runtime database: %w", err)
+	}
+
+	logger = defaultLogger(logger)
+	store, err := openStoreForRead(ctx, layout, logger, lockTimeout)
+	if err != nil {
+		return nil, err
+	}
+	ensuredFS, err := ensureFS(layout, logger)
+	if err != nil {
+		store.Close()
+		return nil, err
+	}
+	return &ReadRuntime{
+		FS:     ensuredFS,
+		Store:  &readStore{ReadStore: store, layout: layout, logger: logger, timeout: lockTimeout},
+		Kernel: ebpf.New(ebpf.WithLogger(logger)),
+	}, nil
+}
+
+// A reader only coordinates with writers after seeing an older schema.
+func openStoreForRead(ctx context.Context, layout fs.Layout, logger *slog.Logger, lockTimeout time.Duration) (platform.ReadStore, error) {
+	store, err := sqlite.OpenExistingStore(ctx, layout.DBPath(), logger)
+	if !errors.Is(err, sqlite.ErrSchemaUpgradeRequired) {
+		return store, err
+	}
+
+	logger.DebugContext(ctx, "waiting to recheck database schema", "error", err)
+	err = lock.RunWithTimeout(ctx, layout.LockPath(), logger, lockTimeout, func(ctx context.Context, _ lock.WriterScope) error {
+		var err error
+		store, err = sqlite.OpenExistingStore(ctx, layout.DBPath(), logger)
+		return err
+	})
+	return store, err
+}
+
+type readStore struct {
+	platform.ReadStore
+	layout  fs.Layout
+	logger  *slog.Logger
+	timeout time.Duration
+}
+
+func (r *readStore) ReadSnapshot(ctx context.Context, read func(platform.ObservationReader) error) error {
+	err := r.ReadStore.ReadSnapshot(ctx, read)
+	if !errors.Is(err, sqlite.ErrSchemaUpgradeRequired) {
+		return err
+	}
+	return lock.RunWithTimeout(ctx, r.layout.LockPath(), r.logger, r.timeout, func(ctx context.Context, _ lock.WriterScope) error {
+		return r.ReadStore.ReadSnapshot(ctx, read)
+	})
 }
 
 // OpenSnapshotReader opens existing runtime state for inspection. It
@@ -97,7 +173,7 @@ func OpenSnapshotReader(ctx context.Context, layout fs.Layout, logger *slog.Logg
 }
 
 // Close releases runtime resources.
-func (r *Mutable) Close() error {
+func (r *Runtime) Close() error {
 	if r == nil || r.Store == nil {
 		return nil
 	}
@@ -114,16 +190,25 @@ func (r *SnapshotReader) Close() error {
 
 // Snapshot returns a correlated view of store, kernel, and bpffs state.
 func (r *SnapshotReader) Snapshot(ctx context.Context) (*inspect.Observation, error) {
-	return inspect.Snapshot(ctx, r.store, r.kernel, r.fs.BPFFS().Scanner())
+	var records inspect.StoreRecords
+	err := r.store.ReadSnapshot(ctx, func(reader platform.ObservationReader) error {
+		var err error
+		records, err = inspect.ReadStoreRecords(ctx, reader)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return inspect.Observe(ctx, records, r.kernel, r.fs.BPFFS().Scanner()), nil
 }
 
-func finishMutableOpen(layout fs.Layout, logger *slog.Logger, store platform.Store) (*Mutable, error) {
+func finishOpen(layout fs.Layout, logger *slog.Logger, store platform.Store) (*Runtime, error) {
 	ensuredFS, err := ensureFS(layout, logger)
 	if err != nil {
 		return nil, err
 	}
 
-	return &Mutable{
+	return &Runtime{
 		FS:        ensuredFS,
 		Store:     store,
 		Kernel:    ebpf.New(ebpf.WithLogger(logger)),
@@ -132,7 +217,7 @@ func finishMutableOpen(layout fs.Layout, logger *slog.Logger, store platform.Sto
 	}, nil
 }
 
-func finishSnapshotReaderOpen(layout fs.Layout, logger *slog.Logger, store platform.Store) (*SnapshotReader, error) {
+func finishSnapshotReaderOpen(layout fs.Layout, logger *slog.Logger, store platform.ReadStore) (*SnapshotReader, error) {
 	ensuredFS, err := ensureFS(layout, logger)
 	if err != nil {
 		return nil, err

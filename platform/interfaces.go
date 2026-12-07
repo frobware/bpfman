@@ -145,6 +145,36 @@ type SharedMapPinStore interface {
 	ListReferencedSharedMaps(ctx context.Context) ([]string, error)
 }
 
+// AttachmentCandidate carries the link identities needed by program listing.
+type AttachmentCandidate struct {
+	ID           bpfman.LinkID
+	ProgramID    kernel.ProgramID
+	KernelLinkID kernel.LinkID // Zero denotes pending or otherwise unrecorded kernel identity.
+}
+
+// ObservationReader exposes the database reads used by runtime observations.
+type ObservationReader interface {
+	Get(context.Context, kernel.ProgramID) (bpfman.ProgramRecord, error)
+	List(context.Context) (map[kernel.ProgramID]bpfman.ProgramRecord, error)
+	GetLink(context.Context, bpfman.LinkID) (bpfman.LinkRecord, error)
+	ListLinks(context.Context) ([]bpfman.LinkRecord, error)
+	ListLinksByProgram(context.Context, kernel.ProgramID) ([]bpfman.LinkRecord, error)
+	ListDispatcherSummaries(context.Context) ([]DispatcherSummary, error)
+	GetDispatcherSnapshot(context.Context, dispatcher.Key) (DispatcherSnapshot, error)
+	ListAttachmentCandidates(context.Context, func(bpfman.ProgramRecord) bool) ([]bpfman.ProgramRecord, []AttachmentCandidate, error)
+}
+
+// ObservationStore reads consistent database snapshots.
+type ObservationStore interface {
+	ReadSnapshot(context.Context, func(ObservationReader) error) error
+}
+
+// ReadStore owns a read-only database connection pool.
+type ReadStore interface {
+	io.Closer
+	ObservationStore
+}
+
 // Store combines program, link, dispatcher, and shared map pin store operations.
 type Store interface {
 	io.Closer
@@ -153,6 +183,11 @@ type Store interface {
 	DispatcherStore
 	SharedMapPinStore
 	Transactional
+	ObservationStore
+
+	// ListAttachmentCandidates selects program records and their link identities
+	// in one read snapshot. The selector must only inspect the supplied record.
+	ListAttachmentCandidates(ctx context.Context, selectProgram func(bpfman.ProgramRecord) bool) ([]bpfman.ProgramRecord, []AttachmentCandidate, error)
 }
 
 // Transactional composes several store operations into one larger

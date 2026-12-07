@@ -473,11 +473,23 @@ type listOptions struct {
 	includeUnmanaged bool
 }
 
+// AttachmentSelection reports the requested attachment state, if specified.
+func (o *listOptions) AttachmentSelection() (attached, specified bool) {
+	if o.attached == nil {
+		return false, false
+	}
+	return *o.attached, true
+}
+
+// MatchesRecord reports whether a record passes the type and metadata filters.
+func (o *listOptions) MatchesRecord(record ProgramRecord) bool {
+	prog := Program{Record: record}
+	return o.matchesType(&prog) && o.matchesLabels(&prog)
+}
+
 // Matches returns true if the program matches all filter criteria.
 func (o *listOptions) Matches(prog *Program) bool {
-	return o.matchesAttachment(prog) &&
-		o.matchesType(prog) &&
-		o.matchesLabels(prog)
+	return o.matchesAttachment(prog) && o.MatchesRecord(prog.Record)
 }
 
 func (o *listOptions) matchesAttachment(prog *Program) bool {

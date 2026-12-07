@@ -385,6 +385,39 @@ func Snapshot(
 	kern KernelLister,
 	scanner *fs.Scanner,
 ) (*Observation, error) {
+	records, err := ReadStoreRecords(ctx, store)
+	if err != nil {
+		return nil, err
+	}
+	return Observe(ctx, records, kern, scanner), nil
+}
+
+// StoreRecords holds the database inputs for a runtime observation.
+type StoreRecords struct {
+	programs    map[kernel.ProgramID]bpfman.ProgramRecord
+	links       []bpfman.LinkRecord
+	dispatchers []platform.DispatcherSummary
+}
+
+// ReadStoreRecords materializes the database inputs before inspecting the host.
+func ReadStoreRecords(ctx context.Context, store StoreLister) (StoreRecords, error) {
+	programs, err := store.List(ctx)
+	if err != nil {
+		return StoreRecords{}, err
+	}
+	links, err := store.ListLinks(ctx)
+	if err != nil {
+		return StoreRecords{}, err
+	}
+	dispatchers, err := store.ListDispatcherSummaries(ctx)
+	if err != nil {
+		return StoreRecords{}, err
+	}
+	return StoreRecords{programs: programs, links: links, dispatchers: dispatchers}, nil
+}
+
+// Observe correlates materialized store records with kernel and filesystem state.
+func Observe(ctx context.Context, records StoreRecords, kern KernelLister, scanner *fs.Scanner) *Observation {
 	obs := &Observation{
 		Meta: SnapshotMeta{
 			ObservedAt: time.Now(),
@@ -473,10 +506,7 @@ func Snapshot(
 	}
 
 	// Phase 2: Build program rows (store-first)
-	storeProgs, err := store.List(ctx)
-	if err != nil {
-		return nil, err
-	}
+	storeProgs := records.programs
 
 	// Derive map-set membership once over the full store record set,
 	// so every store-managed row carries its map-used-by set without a
@@ -548,10 +578,7 @@ func Snapshot(
 	// Phase 3: Build link rows (store-first).
 	// kernelLinks (built in Phase 1) already contains full
 	// kernel.Link objects, so no second enumeration is needed.
-	storeLinks, err := store.ListLinks(ctx)
-	if err != nil {
-		return nil, err
-	}
+	storeLinks := records.links
 
 	seenKernelLinkIDs := make(map[kernel.LinkID]bool)
 	for _, link := range storeLinks {
@@ -619,10 +646,7 @@ func Snapshot(
 	}
 
 	// Phase 4: Build dispatcher rows (store-first)
-	storeDisps, err := store.ListDispatcherSummaries(ctx)
-	if err != nil {
-		return nil, err
-	}
+	storeDisps := records.dispatchers
 
 	seenDispKeys := make(map[string]bool)
 	for _, disp := range storeDisps {
@@ -732,7 +756,7 @@ func Snapshot(
 		return cmp.Compare(a.Ifindex, b.Ifindex)
 	})
 
-	return obs, nil
+	return obs
 }
 
 // GetLink retrieves a single link by its durable bpfman ID, correlating state
@@ -748,41 +772,29 @@ func GetLink(
 	scanner *fs.Scanner,
 	linkID bpfman.LinkID,
 ) (LinkInfo, error) {
-	info := LinkInfo{}
-
-	// Try store - this returns the full record with details
 	record, err := linkGetter.GetLink(ctx, linkID)
-	if err == nil {
-		info.Record = record
-		info.Presence.InStore = true
-	} else if !errors.Is(err, platform.ErrRecordNotFound) {
-		// Real error (not just "not found")
+	if errors.Is(err, platform.ErrRecordNotFound) {
+		return LinkInfo{}, ErrNotFound
+	}
+	if err != nil {
 		return LinkInfo{}, err
 	}
+	return ObserveLink(ctx, record, kern, scanner), nil
+}
 
-	// Try kernel when bpfman captured a kernel link ID.
-	if info.Presence.InStore && record.KernelLinkID != nil {
-		kl, err := kern.GetLinkByID(ctx, *record.KernelLinkID)
-		if err == nil {
+// ObserveLink enriches an already read link record with current host state.
+func ObserveLink(ctx context.Context, record bpfman.LinkRecord, kern KernelLinkGetter, scanner *fs.Scanner) LinkInfo {
+	info := LinkInfo{Record: record, Presence: Presence{InStore: true}}
+	if record.KernelLinkID != nil {
+		if kl, err := kern.GetLinkByID(ctx, *record.KernelLinkID); err == nil {
 			info.Kernel = &kl
 			info.Presence.InKernel = true
 		}
-		// Kernel errors (link not found) are not fatal - just means not in kernel
 	}
-
-	// Try filesystem - check if pin path exists
-	if info.Presence.InStore && record.PinPath != nil {
-		if scanner.PathExists(record.PinPath.String()) {
-			info.Presence.InFS = true
-		}
+	if record.PinPath != nil {
+		info.Presence.InFS = scanner.PathExists(record.PinPath.String())
 	}
-
-	// If not found in store, return error (links are store-first)
-	if !info.Presence.InStore {
-		return LinkInfo{}, ErrNotFound
-	}
-
-	return info, nil
+	return info
 }
 
 func dispatcherKey(dispType string, nsid uint64, ifindex uint32) string {

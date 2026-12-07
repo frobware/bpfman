@@ -5,6 +5,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/bpfman/bpfman"
+	"github.com/bpfman/bpfman/manager"
 )
 
 func TestListProgramsCmd_Validate(t *testing.T) {
@@ -62,16 +65,19 @@ func TestListProgramsCmd_Validate(t *testing.T) {
 	}
 }
 
-// TestListLinksProgramScopeOptions_ApplicationOnly guards against a nil
-// map panic: --application without --metadata-selector must build a
-// program-scope selector rather than writing to a nil map.
-func TestListLinksProgramScopeOptions_ApplicationOnly(t *testing.T) {
+func TestListLinksOwnerFilterApplication(t *testing.T) {
 	t.Parallel()
 
-	c := &ListLinksCmd{Application: "demo"}
-	opts, scoped := c.programScopeOptions()
-	assert.True(t, scoped, "expected scoped=true when --application is set")
-	assert.NotEmpty(t, opts, "expected a program-list option for --application")
+	require.Nil(t, (&ListLinksCmd{}).ownerFilter())
+	filter := (&ListLinksCmd{Application: "demo"}).ownerFilter()
+	require.NotNil(t, filter)
+
+	record := bpfman.ProgramRecord{Meta: bpfman.ProgramMeta{
+		Metadata: map[string]string{manager.ApplicationMetadataKey: "demo"},
+	}}
+	require.True(t, filter(record))
+	record.Meta.Metadata[manager.ApplicationMetadataKey] = "other"
+	require.False(t, filter(record))
 }
 
 // TestListProgramsBuildOptions_ApplicationOnly guards the same nil map

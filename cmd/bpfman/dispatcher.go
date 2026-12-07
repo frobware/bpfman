@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/bpfman/bpfman/cmd/bpfman/cliformat"
 	"github.com/bpfman/bpfman/cmd/internal/runtime"
 	"github.com/bpfman/bpfman/dispatcher"
+	"github.com/bpfman/bpfman/internal/bpfman/runtimestate"
 	"github.com/bpfman/bpfman/lock"
+	"github.com/bpfman/bpfman/platform"
 )
 
 // DispatcherCmd groups dispatcher management subcommands.
@@ -50,7 +53,13 @@ func (c *ListDispatchersCmd) Run(cli *runtime.CLI, ctx context.Context) error {
 		return err
 	}
 
-	mgr, cleanup, err := newManager(ctx, cli)
+	mgr, cleanup, err := newReadManager(ctx, cli)
+	if errors.Is(err, runtimestate.ErrUninitialized) {
+		if !format.IsStructured() {
+			return nil
+		}
+		return cliformat.RenderDispatcherList(cli.Out, nil, format)
+	}
 	if err != nil {
 		return fmt.Errorf("create manager: %w", err)
 	}
@@ -106,7 +115,10 @@ func (c *GetDispatcherCmd) Run(cli *runtime.CLI, ctx context.Context) error {
 
 	key := dispatcher.NewKey(c.Type, c.Nsid, c.Ifindex)
 
-	mgr, cleanup, err := newManager(ctx, cli)
+	mgr, cleanup, err := newReadManager(ctx, cli)
+	if errors.Is(err, runtimestate.ErrUninitialized) {
+		return fmt.Errorf("dispatcher (%s, %d, %d): %w", key.Type, key.Nsid, key.Ifindex, platform.ErrRecordNotFound)
+	}
 	if err != nil {
 		return fmt.Errorf("create manager: %w", err)
 	}

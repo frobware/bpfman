@@ -122,9 +122,11 @@ func TestOpenExistingStoreCurrentStore(t *testing.T) {
 	store, err := sqlite.OpenExistingStore(context.Background(), dbPath, testLogger())
 	require.NoError(t, err)
 	defer store.Close()
-	programs, err := store.List(context.Background())
-	require.NoError(t, err)
-	require.Empty(t, programs)
+	require.NoError(t, store.ReadSnapshot(context.Background(), func(reader platform.ObservationReader) error {
+		programs, err := reader.List(context.Background())
+		require.Empty(t, programs)
+		return err
+	}))
 }
 
 func TestForeignKey_LinkRequiresProgram(t *testing.T) {
@@ -1639,4 +1641,27 @@ func TestSourcePath_RoundTrip(t *testing.T) {
 	found, err = store.Get(ctx, kernel.ProgramID(43))
 	require.NoError(t, err, "Get failed")
 	assert.Empty(t, found.Load.SourcePath(), "record saved without a source path must read back empty")
+}
+
+func TestAttachmentSnapshotDoesNotRecreateRemovedDatabase(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "store?#.db")
+	var store platform.Store
+	err := lock.Run(ctx, filepath.Join(dir, ".lock"), func(ctx context.Context, scope lock.WriterScope) error {
+		var err error
+		store, err = sqlite.New(ctx, dbPath, testLogger(), scope)
+		return err
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+
+	// The writer has opened the store but the snapshot pool has yet to connect.
+	require.NoError(t, os.Remove(dbPath))
+	_, _, err = store.ListAttachmentCandidates(ctx, func(bpfman.ProgramRecord) bool { return true })
+	require.Error(t, err)
+	_, err = os.Stat(dbPath)
+	require.ErrorIs(t, err, os.ErrNotExist)
 }

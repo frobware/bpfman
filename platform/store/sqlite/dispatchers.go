@@ -25,7 +25,7 @@ func (s *sqliteStore) prepareDispatcherStatements(ctx context.Context) error {
 	const getDispatcherSQL = `SELECT revision, program_id, kernel_link_id, priority, filter_handle, netns
 		FROM dispatchers WHERE type = ? AND nsid = ? AND ifindex = ?`
 
-	s.stmtGetDispatcher, err = s.db.PrepareContext(ctx, getDispatcherSQL)
+	s.stmtGetDispatcher, err = s.prepareStatement(ctx, getDispatcherSQL)
 	if err != nil {
 		return fmt.Errorf("prepare GetDispatcher: %w", err)
 	}
@@ -39,7 +39,7 @@ func (s *sqliteStore) prepareDispatcherStatements(ctx context.Context) error {
 		WHERE d.nsid = ? AND d.ifindex = ?
 		ORDER BY d.priority ASC, p.program_name ASC`
 
-	s.stmtGetXDPMembers, err = s.db.PrepareContext(ctx, getXDPMembersSQL)
+	s.stmtGetXDPMembers, err = s.prepareStatement(ctx, getXDPMembersSQL)
 	if err != nil {
 		return fmt.Errorf("prepare GetXDPMembers: %w", err)
 	}
@@ -53,7 +53,7 @@ func (s *sqliteStore) prepareDispatcherStatements(ctx context.Context) error {
 		WHERE d.nsid = ? AND d.ifindex = ? AND d.direction = ?
 		ORDER BY d.priority ASC, p.program_name ASC`
 
-	s.stmtGetTCMembers, err = s.db.PrepareContext(ctx, getTCMembersSQL)
+	s.stmtGetTCMembers, err = s.prepareStatement(ctx, getTCMembersSQL)
 	if err != nil {
 		return fmt.Errorf("prepare GetTCMembers: %w", err)
 	}
@@ -72,7 +72,7 @@ func (s *sqliteStore) prepareDispatcherStatements(ctx context.Context) error {
 		           ELSE '' END) AS member_count
 		FROM dispatchers d`
 
-	s.stmtListDispatcherSummaries, err = s.db.PrepareContext(ctx, listDispatcherSummariesSQL)
+	s.stmtListDispatcherSummaries, err = s.prepareStatement(ctx, listDispatcherSummariesSQL)
 	if err != nil {
 		return fmt.Errorf("prepare ListDispatcherSummaries: %w", err)
 	}
@@ -80,7 +80,7 @@ func (s *sqliteStore) prepareDispatcherStatements(ctx context.Context) error {
 	const deleteXDPExtLinksSQL = `DELETE FROM links WHERE id IN
 		(SELECT id FROM link_xdp_details WHERE nsid = ? AND ifindex = ?)`
 
-	s.stmtDeleteXDPExtLinks, err = s.db.PrepareContext(ctx, deleteXDPExtLinksSQL)
+	s.stmtDeleteXDPExtLinks, err = s.prepareStatement(ctx, deleteXDPExtLinksSQL)
 	if err != nil {
 		return fmt.Errorf("prepare DeleteXDPExtLinks: %w", err)
 	}
@@ -88,7 +88,7 @@ func (s *sqliteStore) prepareDispatcherStatements(ctx context.Context) error {
 	const deleteTCExtLinksSQL = `DELETE FROM links WHERE id IN
 		(SELECT id FROM link_tc_details WHERE nsid = ? AND ifindex = ? AND direction = ?)`
 
-	s.stmtDeleteTCExtLinks, err = s.db.PrepareContext(ctx, deleteTCExtLinksSQL)
+	s.stmtDeleteTCExtLinks, err = s.prepareStatement(ctx, deleteTCExtLinksSQL)
 	if err != nil {
 		return fmt.Errorf("prepare DeleteTCExtLinks: %w", err)
 	}
@@ -104,7 +104,7 @@ func (s *sqliteStore) prepareDispatcherStatements(ctx context.Context) error {
 		  netns = excluded.netns,
 		  updated_at = excluded.updated_at`
 
-	s.stmtUpsertDispatcher, err = s.db.PrepareContext(ctx, upsertDispatcherSQL)
+	s.stmtUpsertDispatcher, err = s.prepareStatement(ctx, upsertDispatcherSQL)
 	if err != nil {
 		return fmt.Errorf("prepare UpsertDispatcher: %w", err)
 	}
@@ -113,7 +113,7 @@ func (s *sqliteStore) prepareDispatcherStatements(ctx context.Context) error {
 		VALUES (?, ?, ?, ?, ?, ?)
 		RETURNING id, kind, kernel_prog_id, kernel_link_id, pin_path, metadata_json, created_at`
 
-	s.stmtInsertExtLink, err = s.db.PrepareContext(ctx, insertExtLinkSQL)
+	s.stmtInsertExtLink, err = s.prepareStatement(ctx, insertExtLinkSQL)
 	if err != nil {
 		return fmt.Errorf("prepare InsertExtLink: %w", err)
 	}
@@ -122,7 +122,7 @@ func (s *sqliteStore) prepareDispatcherStatements(ctx context.Context) error {
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		RETURNING id, kind, kernel_prog_id, kernel_link_id, pin_path, metadata_json, created_at`
 
-	s.stmtInsertExtLinkWithID, err = s.db.PrepareContext(ctx, insertExtLinkWithIDSQL)
+	s.stmtInsertExtLinkWithID, err = s.prepareStatement(ctx, insertExtLinkWithIDSQL)
 	if err != nil {
 		return fmt.Errorf("prepare InsertExtLinkWithID: %w", err)
 	}
@@ -131,7 +131,7 @@ func (s *sqliteStore) prepareDispatcherStatements(ctx context.Context) error {
 		(id, interface, ifindex, priority, position, proceed_on, netns, nsid, dispatcher_program_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
-	s.stmtInsertXDPDetail, err = s.db.PrepareContext(ctx, insertXDPDetailSQL)
+	s.stmtInsertXDPDetail, err = s.prepareStatement(ctx, insertXDPDetailSQL)
 	if err != nil {
 		return fmt.Errorf("prepare InsertXDPDetail: %w", err)
 	}
@@ -140,14 +140,14 @@ func (s *sqliteStore) prepareDispatcherStatements(ctx context.Context) error {
 		(id, interface, ifindex, direction, priority, position, proceed_on, netns, nsid, dispatcher_program_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
-	s.stmtInsertTCDetail, err = s.db.PrepareContext(ctx, insertTCDetailSQL)
+	s.stmtInsertTCDetail, err = s.prepareStatement(ctx, insertTCDetailSQL)
 	if err != nil {
 		return fmt.Errorf("prepare InsertTCDetail: %w", err)
 	}
 
 	const deleteDispatcherSQL = `DELETE FROM dispatchers WHERE type = ? AND nsid = ? AND ifindex = ?`
 
-	s.stmtDeleteDispatcher, err = s.db.PrepareContext(ctx, deleteDispatcherSQL)
+	s.stmtDeleteDispatcher, err = s.prepareStatement(ctx, deleteDispatcherSQL)
 	if err != nil {
 		return fmt.Errorf("prepare DeleteDispatcher: %w", err)
 	}

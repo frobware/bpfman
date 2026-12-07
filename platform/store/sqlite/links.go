@@ -246,7 +246,7 @@ func (s *sqliteStore) ListTCXLinksByInterface(ctx context.Context, nsid uint64, 
 // handles type-specific column scanning and post-processing.
 func (s *sqliteStore) batchPopulateDetails(
 	ctx context.Context,
-	stmt *sql.Stmt,
+	stmt statement,
 	label string,
 	links []bpfman.LinkRecord,
 	linkIndex map[bpfman.LinkID]int,
@@ -286,7 +286,7 @@ func (s *sqliteStore) populateLinkDetails(ctx context.Context, links []bpfman.Li
 	}
 
 	type batchEntry struct {
-		stmt    *sql.Stmt
+		stmt    statement
 		label   string
 		scanRow func(*sql.Rows) (bpfman.LinkID, bpfman.LinkDetails, error)
 	}
@@ -539,7 +539,7 @@ func (s *sqliteStore) createLink(ctx context.Context, spec bpfman.LinkSpec) (bpf
 // returns the argument list for ExecContext.
 func (s *sqliteStore) saveDetails(
 	ctx context.Context,
-	stmt *sql.Stmt,
+	stmt statement,
 	label string,
 	prepareArgs func() ([]any, error),
 ) error {
@@ -678,7 +678,7 @@ func scanLinkRecordFrom(scan func(dest ...any) error) (bpfman.LinkRecord, error)
 
 // scanLinkRecord scans a single row into a LinkRecord (without details),
 // mapping a missing row to ErrRecordNotFound.
-func (s *sqliteStore) scanLinkRecord(row *sql.Row) (bpfman.LinkRecord, error) {
+func (s *sqliteStore) scanLinkRecord(row rowScanner) (bpfman.LinkRecord, error) {
 	record, err := scanLinkRecordFrom(row.Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return bpfman.LinkRecord{}, platform.ErrRecordNotFound
@@ -707,10 +707,10 @@ func (s *sqliteStore) scanLinkRecords(rows *sql.Rows) ([]bpfman.LinkRecord, erro
 // and post-processing.
 func (s *sqliteStore) getDetailsFromRow(
 	ctx context.Context,
-	stmt *sql.Stmt,
+	stmt statement,
 	label string,
 	linkID bpfman.LinkID,
-	scan func(*sql.Row) (bpfman.LinkDetails, error),
+	scan func(rowScanner) (bpfman.LinkDetails, error),
 ) (bpfman.LinkDetails, error) {
 	start := time.Now()
 	row := stmt.QueryRowContext(ctx, linkID)
@@ -732,13 +732,13 @@ func (s *sqliteStore) getDetailsFromRow(
 func (s *sqliteStore) getLinkDetails(ctx context.Context, kind bpfman.LinkKind, linkID bpfman.LinkID) (bpfman.LinkDetails, error) {
 	switch kind {
 	case bpfman.LinkKindTracepoint:
-		return s.getDetailsFromRow(ctx, s.stmtGetTracepointDetails, "tracepoint", linkID, func(row *sql.Row) (bpfman.LinkDetails, error) {
+		return s.getDetailsFromRow(ctx, s.stmtGetTracepointDetails, "tracepoint", linkID, func(row rowScanner) (bpfman.LinkDetails, error) {
 			var d bpfman.TracepointDetails
 			err := row.Scan(&d.Group, &d.Name)
 			return d, err
 		})
 	case bpfman.LinkKindKprobe, bpfman.LinkKindKretprobe:
-		return s.getDetailsFromRow(ctx, s.stmtGetKprobeDetails, "kprobe", linkID, func(row *sql.Row) (bpfman.LinkDetails, error) {
+		return s.getDetailsFromRow(ctx, s.stmtGetKprobeDetails, "kprobe", linkID, func(row rowScanner) (bpfman.LinkDetails, error) {
 			var d bpfman.KprobeDetails
 			var retprobe int
 			if err := row.Scan(&d.FnName, &d.Offset, &retprobe); err != nil {
@@ -748,7 +748,7 @@ func (s *sqliteStore) getLinkDetails(ctx context.Context, kind bpfman.LinkKind, 
 			return d, nil
 		})
 	case bpfman.LinkKindUprobe, bpfman.LinkKindUretprobe:
-		return s.getDetailsFromRow(ctx, s.stmtGetUprobeDetails, "uprobe", linkID, func(row *sql.Row) (bpfman.LinkDetails, error) {
+		return s.getDetailsFromRow(ctx, s.stmtGetUprobeDetails, "uprobe", linkID, func(row rowScanner) (bpfman.LinkDetails, error) {
 			var d bpfman.UprobeDetails
 			var fnName sql.NullString
 			var pid sql.NullInt64
@@ -770,25 +770,25 @@ func (s *sqliteStore) getLinkDetails(ctx context.Context, kind bpfman.LinkKind, 
 			return d, nil
 		})
 	case bpfman.LinkKindFentry:
-		return s.getDetailsFromRow(ctx, s.stmtGetFentryDetails, "fentry", linkID, func(row *sql.Row) (bpfman.LinkDetails, error) {
+		return s.getDetailsFromRow(ctx, s.stmtGetFentryDetails, "fentry", linkID, func(row rowScanner) (bpfman.LinkDetails, error) {
 			var d bpfman.FentryDetails
 			err := row.Scan(&d.FnName)
 			return d, err
 		})
 	case bpfman.LinkKindFexit:
-		return s.getDetailsFromRow(ctx, s.stmtGetFexitDetails, "fexit", linkID, func(row *sql.Row) (bpfman.LinkDetails, error) {
+		return s.getDetailsFromRow(ctx, s.stmtGetFexitDetails, "fexit", linkID, func(row rowScanner) (bpfman.LinkDetails, error) {
 			var d bpfman.FexitDetails
 			err := row.Scan(&d.FnName)
 			return d, err
 		})
 	case bpfman.LinkKindLsm:
-		return s.getDetailsFromRow(ctx, s.stmtGetLsmDetails, "lsm", linkID, func(row *sql.Row) (bpfman.LinkDetails, error) {
+		return s.getDetailsFromRow(ctx, s.stmtGetLsmDetails, "lsm", linkID, func(row rowScanner) (bpfman.LinkDetails, error) {
 			var d bpfman.LsmDetails
 			err := row.Scan(&d.HookName)
 			return d, err
 		})
 	case bpfman.LinkKindXDP:
-		return s.getDetailsFromRow(ctx, s.stmtGetXDPDetails, "xdp", linkID, func(row *sql.Row) (bpfman.LinkDetails, error) {
+		return s.getDetailsFromRow(ctx, s.stmtGetXDPDetails, "xdp", linkID, func(row rowScanner) (bpfman.LinkDetails, error) {
 			var d bpfman.XDPDetails
 			var proceedOnJSON string
 			var netns sql.NullString
@@ -805,7 +805,7 @@ func (s *sqliteStore) getLinkDetails(ctx context.Context, kind bpfman.LinkKind, 
 			return d, nil
 		})
 	case bpfman.LinkKindTC:
-		return s.getDetailsFromRow(ctx, s.stmtGetTCDetails, "tc", linkID, func(row *sql.Row) (bpfman.LinkDetails, error) {
+		return s.getDetailsFromRow(ctx, s.stmtGetTCDetails, "tc", linkID, func(row rowScanner) (bpfman.LinkDetails, error) {
 			var d bpfman.TCDetails
 			var dirStr string
 			var proceedOnJSON string
@@ -828,7 +828,7 @@ func (s *sqliteStore) getLinkDetails(ctx context.Context, kind bpfman.LinkKind, 
 			return d, nil
 		})
 	case bpfman.LinkKindTCX:
-		return s.getDetailsFromRow(ctx, s.stmtGetTCXDetails, "tcx", linkID, func(row *sql.Row) (bpfman.LinkDetails, error) {
+		return s.getDetailsFromRow(ctx, s.stmtGetTCXDetails, "tcx", linkID, func(row rowScanner) (bpfman.LinkDetails, error) {
 			var d bpfman.TCXDetails
 			var dirStr string
 			var netns sql.NullString

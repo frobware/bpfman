@@ -2,14 +2,20 @@ package manager_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"iter"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/bpfman/bpfman"
+	"github.com/bpfman/bpfman/fs/runtime"
 	"github.com/bpfman/bpfman/kernel"
 	"github.com/bpfman/bpfman/manager"
+	"github.com/bpfman/bpfman/platform"
 )
 
 // findEntry returns the list entry with the given program ID, or nil.
@@ -137,4 +143,145 @@ func TestListProgramEntries_AllSelectorExcludesUnmanaged(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, res.Programs, 1, "selector excludes the unmanaged program")
 	assert.Equal(t, managedID, res.Programs[0].ProgramID)
+}
+
+type attachmentLookupKernel struct {
+	platform.KernelOperations
+	lookups      []kernel.LinkID
+	linkErrors   map[kernel.LinkID]error
+	programError error
+}
+
+func (k *attachmentLookupKernel) Links(context.Context) iter.Seq2[kernel.Link, error] {
+	return func(yield func(kernel.Link, error) bool) {
+		yield(kernel.Link{}, errors.New("global link enumeration failed"))
+	}
+}
+
+func (k *attachmentLookupKernel) GetLinkByID(ctx context.Context, id kernel.LinkID) (kernel.Link, error) {
+	k.lookups = append(k.lookups, id)
+	if err := k.linkErrors[id]; err != nil {
+		return kernel.Link{}, fmt.Errorf("link %d: %w", id, err)
+	}
+	return k.KernelOperations.GetLinkByID(ctx, id)
+}
+
+func (k *attachmentLookupKernel) GetProgramByID(ctx context.Context, id kernel.ProgramID) (kernel.Program, error) {
+	if k.programError != nil {
+		return kernel.Program{}, k.programError
+	}
+	return k.KernelOperations.GetProgramByID(ctx, id)
+}
+
+func TestListProgramEntriesAttachmentObservation(t *testing.T) {
+	t.Parallel()
+
+	fix := newTestFixture(t)
+	ctx := context.Background()
+	programID := loadManagedTracepoint(t, fix, ctx, "selected")
+	first, second := kernel.LinkID(201), kernel.LinkID(202)
+	for _, id := range []kernel.LinkID{first, second} {
+		fix.Kernel.InjectKernelLink(id, bpfman.LinkKindTracepoint)
+		_, err := fix.Store.CreateLink(ctx, bpfman.NewEphemeralLinkSpec(programID, &id,
+			bpfman.TracepointDetails{Group: "syscalls", Name: "sys_enter_kill"}))
+		require.NoError(t, err)
+	}
+	rt, err := runtime.New(fix.Layout, runtime.NoOpMounter{}, testLogger())
+	require.NoError(t, err)
+
+	t.Run("unsettled link", func(t *testing.T) {
+		k := &attachmentLookupKernel{KernelOperations: fix.Kernel, linkErrors: map[kernel.LinkID]error{first: unix.EAGAIN}}
+		mgr, err := manager.New(rt, nil, fix.Store, k, fix.Validator, testLogger())
+		require.NoError(t, err)
+
+		result, err := mgr.ListProgramEntries(ctx, bpfman.WithAttached())
+		require.NoError(t, err)
+		require.Len(t, result.Programs, 1)
+		require.Equal(t, programID, result.Programs[0].ProgramID)
+		require.Equal(t, []kernel.LinkID{first, second}, k.lookups)
+	})
+
+	t.Run("failed link followed by a live link", func(t *testing.T) {
+		k := &attachmentLookupKernel{KernelOperations: fix.Kernel, linkErrors: map[kernel.LinkID]error{first: unix.EPERM}}
+		mgr := manager.NewObservations(rt, fix.Store, k, testLogger())
+
+		result, err := mgr.ListProgramEntries(ctx, bpfman.WithAttached())
+		require.NoError(t, err)
+		require.Len(t, result.Programs, 1)
+		require.Equal(t, programID, result.Programs[0].ProgramID)
+		require.Equal(t, []kernel.LinkID{first, second}, k.lookups)
+	})
+
+	t.Run("unknown attachment is not unattached", func(t *testing.T) {
+		unattachedID := loadManagedTracepoint(t, fix, ctx, "unattached")
+		k := &attachmentLookupKernel{KernelOperations: fix.Kernel, linkErrors: map[kernel.LinkID]error{
+			first: unix.EPERM, second: unix.ENOENT,
+		}}
+		mgr := manager.NewObservations(rt, fix.Store, k, testLogger())
+
+		result, err := mgr.ListProgramEntries(ctx, bpfman.WithUnattached())
+		require.NoError(t, err)
+		require.Len(t, result.Programs, 1)
+		require.Equal(t, unattachedID, result.Programs[0].ProgramID)
+	})
+
+	t.Run("unavailable program details", func(t *testing.T) {
+		k := &attachmentLookupKernel{KernelOperations: fix.Kernel, programError: unix.EPERM}
+		mgr, err := manager.New(rt, nil, fix.Store, k, fix.Validator, testLogger())
+		require.NoError(t, err)
+
+		result, err := mgr.ListProgramEntries(ctx, bpfman.WithAttached())
+		require.NoError(t, err)
+		require.Len(t, result.Programs, 1)
+		require.Equal(t, programID, result.Programs[0].ProgramID)
+		require.NotNil(t, result.Programs[0].Record)
+		require.Nil(t, result.Programs[0].Kernel)
+	})
+}
+
+func TestListProgramEntriesObservesOnlySelectedLinks(t *testing.T) {
+	t.Parallel()
+
+	fix := newTestFixture(t)
+	ctx := context.Background()
+	selected := loadManagedTracepoint(t, fix, ctx, "selected")
+	unrelated := loadManagedTracepoint(t, fix, ctx, "unrelated")
+
+	for prog, id := range map[kernel.ProgramID]kernel.LinkID{selected: 201, unrelated: 202} {
+		fix.Kernel.InjectKernelLink(id, bpfman.LinkKindTracepoint)
+		_, err := fix.Store.CreateLink(ctx, bpfman.NewEphemeralLinkSpec(prog, &id,
+			bpfman.TracepointDetails{Group: "syscalls", Name: "sys_enter_kill"}))
+		require.NoError(t, err)
+	}
+
+	rt, err := runtime.New(fix.Layout, runtime.NoOpMounter{}, testLogger())
+	require.NoError(t, err)
+	k := &attachmentLookupKernel{KernelOperations: fix.Kernel}
+	mgr, err := manager.New(rt, nil, fix.Store, k, fix.Validator, testLogger())
+	require.NoError(t, err)
+
+	result, err := mgr.ListProgramEntries(ctx, bpfman.WithAttached(),
+		bpfman.WithIncludeUnmanaged(), bpfman.MatchingLabels(map[string]string{manager.ApplicationMetadataKey: "selected"}))
+
+	require.NoError(t, err)
+	require.Len(t, result.Programs, 1)
+	require.Equal(t, selected, result.Programs[0].ProgramID)
+	require.Len(t, result.Programs[0].Links, 1)
+	require.Equal(t, []kernel.LinkID{201}, k.lookups)
+}
+
+func TestListUnmanagedProgramEntriesWithoutStore(t *testing.T) {
+	t.Parallel()
+
+	k := newFakeKernel()
+	k.InjectKernelProgram(900, "stray_xdp", bpfman.ProgramTypeXDP)
+	k.InjectKernelProgram(901, "stray_tracepoint", bpfman.ProgramTypeTracepoint)
+
+	result, err := manager.ListUnmanagedProgramEntries(context.Background(), k,
+		bpfman.WithIncludeUnmanaged(), bpfman.WithTypes(bpfman.ProgramTypeXDP))
+
+	require.NoError(t, err)
+	require.Len(t, result.Programs, 1)
+	require.Equal(t, kernel.ProgramID(900), result.Programs[0].ProgramID)
+	require.False(t, result.Programs[0].Managed)
 }
