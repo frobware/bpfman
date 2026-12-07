@@ -552,7 +552,7 @@ github.com/letsencrypt/boulder/goodkey
 github.com/letsencrypt/boulder/identifier
 github.com/letsencrypt/boulder/probs
 github.com/letsencrypt/boulder/revocation
-# github.com/mattn/go-sqlite3 v1.14.33
+# github.com/mattn/go-sqlite3 v1.14.36
 ## explicit; go 1.19
 github.com/mattn/go-sqlite3
 # github.com/mfridman/interpolate v0.0.2
