@@ -220,30 +220,3 @@ func (k *kernelAdapter) Maps(ctx context.Context) iter.Seq2[kernel.Map, error] {
 		}
 	}
 }
-
-// Links returns an iterator over kernel BPF links.
-func (k *kernelAdapter) Links(ctx context.Context) iter.Seq2[kernel.Link, error] {
-	return func(yield func(kernel.Link, error) bool) {
-		it := new(link.Iterator)
-		defer it.Close()
-
-		for it.Next() {
-			info, err := it.Link.Info()
-			if err != nil {
-				if !yield(kernel.Link{}, err) {
-					return
-				}
-				continue
-			}
-
-			kl := infoToLink(info)
-			if !yield(kl, nil) {
-				return
-			}
-		}
-
-		if err := it.Err(); err != nil {
-			yield(kernel.Link{}, err)
-		}
-	}
-}
