@@ -367,6 +367,8 @@ func TestMutableOpenRecoversHotRollbackJournal(t *testing.T) {
 
 	require.NoError(t, openStore(ctx, path, lockPath))
 	restored := openRaw(t, path)
+	require.NoError(t, restored.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode))
+	require.Equal(t, "wal", mode)
 	var pin string
 	require.NoError(t, restored.QueryRowContext(ctx, "SELECT pin_path FROM map_sets WHERE id = 1").Scan(&pin))
 	require.Equal(t, "/original", pin)

@@ -9116,8 +9116,8 @@ FULL provides commit durability when the runtime root is on persistent storage.
 Newer versions and migration errors are returned to the caller. Under the
 runtime writer lock, both admit existing databases with a writable connection
 that can recover hot rollback journals. WAL is enabled after schema admission.
-Rust keeps that connection through migration and opens the read-only store
-before releasing it. Store queries and connection setup use prepared
+Go retains that pool for migration and subsequent writes. Rust keeps the
+connection through migration and opens the read-only store before releasing it. Store queries and connection setup use prepared
 statements. Rusqlite prepares each statement in
 the embedded migration batch in order.
 

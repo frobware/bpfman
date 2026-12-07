@@ -16,6 +16,7 @@ const (
 		WITH programs AS (` + sqlListPrograms + `)
 		SELECT programs.*, links.id, links.kernel_prog_id, links.kernel_link_id
 		FROM programs CROSS JOIN links LIMIT 0`
+	sqlEnableWAL                = "PRAGMA journal_mode = WAL"
 	sqlCheckpointStagedDatabase = "PRAGMA wal_checkpoint(TRUNCATE)"
 
 	sqlSaveSharedMapPin         = `INSERT OR IGNORE INTO shared_map_pins (map_name, program_id) VALUES (?, ?)`

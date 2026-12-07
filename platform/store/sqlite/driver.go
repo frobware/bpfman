@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -22,8 +23,7 @@ const driverName = "sqlite3"
 type databaseAccess uint8
 
 const (
-	readExisting  databaseAccess = iota
-	admitExisting                // writable for recovery, with the current journal mode
+	readExisting databaseAccess = iota
 	writeExisting
 	initializeStaged
 )
@@ -43,10 +43,10 @@ func openDatabaseFile(path string, access databaseAccess, busyTimeout time.Durat
 	if access != readExisting {
 		params.Set("mode", "rw")
 		params.Set("_txlock", "immediate")
-	}
-	if access == initializeStaged || access == writeExisting {
-		params.Set("_journal_mode", "WAL")
 		params.Set("_synchronous", "FULL")
+	}
+	if access == initializeStaged {
+		params.Set("_journal_mode", "WAL")
 	}
 	location := url.URL{Scheme: "file", Path: absolute, RawQuery: params.Encode()}
 	db, err := sql.Open(driverName, location.String())
@@ -54,6 +54,24 @@ func openDatabaseFile(path string, access databaseAccess, busyTimeout time.Durat
 		return nil, fmt.Errorf("open database: %w", err)
 	}
 	return db, nil
+}
+
+// enableWAL switches the admitted database to persistent WAL mode.
+func enableWAL(ctx context.Context, db *sql.DB) error {
+	stmt, err := db.PrepareContext(ctx, sqlEnableWAL)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	var mode string
+	if err := stmt.QueryRowContext(ctx).Scan(&mode); err != nil {
+		return err
+	}
+	if mode != "wal" {
+		return fmt.Errorf("SQLite returned journal mode %q", mode)
+	}
+	return nil
 }
 
 // isBusyError reports whether err carries a SQLite SQLITE_BUSY
