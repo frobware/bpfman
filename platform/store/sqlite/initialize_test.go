@@ -85,3 +85,23 @@ func TestInitializeDatabasePreservesExistingFileAtPublication(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 }
+
+func TestFileStoreWriterUsesFullSynchronization(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "store.db")
+	logger := slog.New(slog.DiscardHandler)
+	for _, phase := range []string{"create", "reopen"} {
+		t.Run(phase, func(t *testing.T) {
+			store, err := newFileStoreAttempt(ctx, path, logger, time.Second, nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, store.Close()) })
+
+			var synchronous int
+			err = store.(*sqliteStore).db.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&synchronous)
+			require.NoError(t, err)
+			require.Equal(t, 2, synchronous, "SQLite FULL synchronous mode")
+		})
+	}
+}

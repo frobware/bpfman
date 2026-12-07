@@ -16,24 +16,19 @@ impl Store {
 
     pub(super) fn inspect_for_write(
         writer: &bpfman_fs::RuntimeWriter<'_>,
-    ) -> Result<Option<Self>, Error> {
-        let path = writer.database_path();
-        Self::inspect_path(&path, || match Self::open_observed(&path) {
-            Err(Failure::SchemaVersion(rusqlite::Error::SqliteFailure(error, _)))
-                if error.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK =>
-            {
-                // Recover under writer authority without switching journal mode.
-                observe_version(&mut existing_write_connection(writer)?)?;
-                Self::open_observed(&path)
-            }
-            result => result,
+    ) -> Result<Option<(i64, Connection)>, Error> {
+        Self::inspect_path(&writer.database_path(), || {
+            // SQLite can recover a hot rollback journal during schema admission.
+            let mut connection = existing_write_connection(writer)?;
+            let version = observe_version(&mut connection)?;
+            Ok((version, connection))
         })
     }
 
-    fn inspect_path(
+    fn inspect_path<T>(
         path: &Path,
-        open: impl FnOnce() -> Result<Self, Failure>,
-    ) -> Result<Option<Self>, Error> {
+        open: impl FnOnce() -> Result<T, Failure>,
+    ) -> Result<Option<T>, Error> {
         match std::fs::symlink_metadata(path) {
             Ok(_) => open().map(Some).map_err(Error::from),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),

@@ -120,12 +120,8 @@ fn staging_directory(parent: &Path) -> io::Result<tempfile::TempDir> {
         .tempdir_in(parent)
 }
 
-pub(super) fn migrate_existing(writer: &bpfman_fs::RuntimeWriter<'_>) -> Result<(), Failure> {
-    let mut connection = crate::open::existing_write_connection(writer)?;
-    // Admit numbered schemas or the recognized legacy schema before a missing
-    // migration table can be initialized.
-    crate::open::schema_version(&connection)?;
-    migrate(&mut connection, &MIGRATIONS)
+pub(super) fn migrate_existing(connection: &mut Connection) -> Result<(), Failure> {
+    migrate(connection, &MIGRATIONS)
 }
 
 fn migrate(connection: &mut Connection, migrations: &[(i64, &str)]) -> Result<(), Failure> {

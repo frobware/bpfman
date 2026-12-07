@@ -44,13 +44,9 @@ func openDatabaseFile(path string, access databaseAccess, busyTimeout time.Durat
 		params.Set("mode", "rw")
 		params.Set("_txlock", "immediate")
 	}
-	switch access {
-	case initializeStaged:
+	if access == initializeStaged || access == writeExisting {
 		params.Set("_journal_mode", "WAL")
 		params.Set("_synchronous", "FULL")
-	case writeExisting:
-		params.Set("_journal_mode", "WAL")
-		params.Set("_synchronous", "NORMAL")
 	}
 	location := url.URL{Scheme: "file", Path: absolute, RawQuery: params.Encode()}
 	db, err := sql.Open(driverName, location.String())

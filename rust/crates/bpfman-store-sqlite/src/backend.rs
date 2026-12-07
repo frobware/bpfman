@@ -27,9 +27,9 @@ impl OpenStore for Backend {
         let path = writer.database_path();
         let observed = match Store::inspect_for_write(writer)? {
             None => StoreObservation::Missing,
-            Some(store) => StoreObservation::Existing {
-                version: store.schema_version(),
-                evidence: store,
+            Some((version, connection)) => StoreObservation::Existing {
+                version,
+                evidence: connection,
             },
         };
 
@@ -38,14 +38,11 @@ impl OpenStore for Backend {
                 crate::create_if_missing(writer)?;
                 Store::open(&path).map_err(Into::into)
             }
-            StoreOpenPlan::UseExisting(store) => {
-                crate::create::migrate_existing(writer).map_err(crate::Error::from)?;
-                Ok(store)
-            }
-            StoreOpenPlan::Upgrade(store) => {
-                drop(store);
-                crate::create::migrate_existing(writer).map_err(crate::Error::from)?;
-                Store::open(&path).map_err(Into::into)
+            StoreOpenPlan::UseExisting(mut connection) | StoreOpenPlan::Upgrade(mut connection) => {
+                crate::create::migrate_existing(&mut connection).map_err(crate::Error::from)?;
+                // Keep the WAL open until the reader has opened its snapshot.
+                let reader = Store::open(&path)?;
+                Ok(reader)
             }
             StoreOpenPlan::RejectIncompatible { found, .. } => {
                 Err(crate::Error::from(crate::error::Failure::UnsupportedSchema { found }).into())

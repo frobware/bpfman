@@ -9110,12 +9110,15 @@ unversioned files and gaps below the recorded version. Initial creation runs
 against a sibling database in a directory created with mode `0700`,
 checkpoints and closes it, and publishes
 the complete file atomically. Only that path can create a database file. Rust
-publishes an owner-only store and uses FULL synchronization for writes. Newer
-versions and migration errors are returned to the caller. Existing databases
-must pass schema admission before switching to WAL. Go admits through a
-writable connection. Rust opens a writable recovery connection if its
-read-only probe reports a hot rollback journal. Store queries and
-connection setup use prepared statements. Rusqlite prepares each statement in
+publishes an owner-only store. Both use FULL synchronization for writes.
+When the default `/run/bpfman` is on tmpfs, its database is lost on reboot.
+FULL provides commit durability when the runtime root is on persistent storage.
+Newer versions and migration errors are returned to the caller. Under the
+runtime writer lock, both admit existing databases with a writable connection
+that can recover hot rollback journals. WAL is enabled after schema admission.
+Rust keeps that connection through migration and opens the read-only store
+before releasing it. Store queries and connection setup use prepared
+statements. Rusqlite prepares each statement in
 the embedded migration batch in order.
 
 The shared CLI contract checks absent program, link, and dispatcher reads
