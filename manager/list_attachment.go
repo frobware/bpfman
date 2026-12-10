@@ -40,11 +40,17 @@ func (m *Observations) listProgramEntriesByAttachment(ctx context.Context, selec
 		state := states[link.ProgramID]
 		state.links = append(state.links, link.ID)
 		if !state.active && link.KernelLinkID != 0 {
-			_, err := m.kernel.GetLinkByID(ctx, link.KernelLinkID)
-			if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, unix.EAGAIN) {
+			observed, err := m.kernel.GetLinkByID(ctx, link.KernelLinkID)
+			if errors.Is(err, unix.EAGAIN) {
+				if err := ctx.Err(); err != nil {
+					return bpfman.ProgramListResult{}, err
+				}
+				observed, err = m.kernel.GetLinkByID(ctx, link.KernelLinkID)
+			}
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				state.unknown = fmt.Errorf("observe kernel link %d: %w", link.KernelLinkID, err)
 			}
-			state.active = err == nil
+			state.active = err == nil && observed.ProgramID == link.ProgramID
 		}
 		states[link.ProgramID] = state
 	}

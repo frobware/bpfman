@@ -70,6 +70,10 @@ pub trait ProgramInventory: ProgramObservations {
 
 /// Standalone and dispatcher-member link observations.
 pub trait LinkObservations {
+    /// Read the live link owner independently of the link type.
+    /// A live but defunct link has no owner.
+    fn link_owner(&self, id: NonZeroU32) -> Result<Option<NonZeroU32>, Error>;
+
     /// Read a canonical legacy TC freplace pin.
     fn tc_pin(
         &self,
@@ -148,6 +152,8 @@ pub enum ErrorKind {
     Unsupported,
     /// The requested kernel ID no longer exists.
     Missing,
+    /// The object is temporarily unsettled and observation may be retried.
+    Unsettled,
     /// Observation was denied or failed at an OS boundary.
     Unavailable,
     /// Inconsistent data or unsafe pin traversal.

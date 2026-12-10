@@ -10,6 +10,7 @@ use std::{
 fn failure(operation: &'static str, source: std::io::Error) -> Error {
     let kind = match source.kind() {
         std::io::ErrorKind::NotFound => ErrorKind::Missing,
+        std::io::ErrorKind::WouldBlock => ErrorKind::Unsettled,
         std::io::ErrorKind::InvalidData => ErrorKind::InvalidData,
         _ => ErrorKind::Unavailable,
     };
@@ -354,6 +355,7 @@ mod tests {
     fn syscall_errors_preserve_absence_vs_denied_observation() {
         for (errno, kind) in [
             (libc::ENOENT, ErrorKind::Missing),
+            (libc::EAGAIN, ErrorKind::Unsettled),
             (libc::EPERM, ErrorKind::Unavailable),
             (libc::EACCES, ErrorKind::Unavailable),
             (libc::EIO, ErrorKind::Unavailable),

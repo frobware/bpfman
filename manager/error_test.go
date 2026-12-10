@@ -51,7 +51,7 @@ func TestDetach_KernelOnlyLinkID_ReturnsNotFound(t *testing.T) {
 
 	// Inject a link directly into the kernel (bypassing bpfman)
 	const kernelOnlyLinkID = 42
-	fix.Kernel.InjectKernelLink(kernelOnlyLinkID, bpfman.LinkKindTracepoint)
+	fix.Kernel.InjectKernelLink(kernelOnlyLinkID, bpfman.LinkKindTracepoint, 0)
 
 	err := fix.Detach(ctx, bpfman.LinkID(kernelOnlyLinkID))
 	require.Error(t, err, "Detach of kernel-only link should fail")

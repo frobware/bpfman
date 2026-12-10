@@ -45,8 +45,8 @@ pub use link::{
     LinkCleanupStep, LinkResource,
 };
 pub use list::{
-    AttachmentFilter, ProgramFilter, list_program_entries, list_programs,
-    select_program_attachments, select_records,
+    AttachmentFilter, AttachmentState, ProgramFilter, list_program_entries, list_programs,
+    select_records,
 };
 pub use metadata_selector::{InvalidMetadataSelector, MetadataSelector};
 pub use store::plan_store_open;

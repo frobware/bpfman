@@ -46,6 +46,10 @@ impl bpfman_kernel::ProgramInventory for Kernel {
 }
 
 impl LinkObservations for Kernel {
+    fn link_owner(&self, id: NonZeroU32) -> Result<Option<NonZeroU32>, Error> {
+        observe::link_identity(id).map(|link| NonZeroU32::new(link.program_id))
+    }
+
     fn tcx_link(&self, id: NonZeroU32) -> Result<KernelLink, Error> {
         crate::tcx::observe(id)
     }

@@ -42,28 +42,44 @@ pub enum AttachmentFilter {
     Unattached,
 }
 
-/// Select managed rows by observed kernel link presence. Kernel-only rows are
-/// excluded for either selection, matching Go's lack of managed link state.
-pub fn select_program_attachments(
-    entries: Vec<bpfman_model::ProgramListEntry>,
-    links: &[bpfman_model::ObservedLink],
-    filter: AttachmentFilter,
-) -> Vec<bpfman_model::ProgramListEntry> {
-    let active: alloc::collections::BTreeSet<_> = links
-        .iter()
-        .filter(|link| link.kernel.is_some())
-        .map(|link| link.record.program_id)
-        .collect();
+/// Classification of a managed program from its recorded link lookups.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AttachmentState<E> {
+    /// No candidate has confirmed attachment or failed observation.
+    #[default]
+    Absent,
+    /// At least one candidate could not be observed.
+    Unknown(E),
+    /// A live candidate belongs to the managed program.
+    Attached,
+}
 
-    entries
-        .into_iter()
-        .filter(|entry| match entry {
-            bpfman_model::ProgramListEntry::Managed(program) => {
-                active.contains(&program.record.id) == (filter == AttachmentFilter::Attached)
-            }
-            bpfman_model::ProgramListEntry::KernelOnly(_) => false,
-        })
-        .collect()
+impl<E> AttachmentState<E> {
+    /// Add evidence from one candidate. An absent or foreign owner cannot
+    /// resolve uncertainty, while a matching owner proves attachment.
+    pub fn observe(
+        &mut self,
+        program: core::num::NonZeroU32,
+        owner: Result<Option<core::num::NonZeroU32>, E>,
+    ) {
+        if matches!(self, Self::Attached) {
+            return;
+        }
+        match owner {
+            Ok(Some(owner)) if owner == program => *self = Self::Attached,
+            Ok(_) => {}
+            Err(error) => *self = Self::Unknown(error),
+        }
+    }
+
+    /// A filter matches only confirmed attachment or confirmed absence.
+    pub fn matches(&self, filter: AttachmentFilter) -> bool {
+        matches!(
+            (self, filter),
+            (Self::Attached, AttachmentFilter::Attached)
+                | (Self::Absent, AttachmentFilter::Unattached)
+        )
+    }
 }
 
 /// Filter complete store observations and order results by program ID.

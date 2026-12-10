@@ -1135,6 +1135,10 @@ impl ProgramObservations for FakeKernel {
 }
 
 impl LinkObservations for FakeKernel {
+    fn link_owner(&self, id: NonZeroU32) -> Result<Option<NonZeroU32>, Error> {
+        self.tracepoint_link(id).map(|link| Some(link.program_id))
+    }
+
     fn tcx_link(&self, id: NonZeroU32) -> Result<KernelLink, Error> {
         self.tracepoint_link(id)
     }

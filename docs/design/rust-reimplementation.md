@@ -9125,3 +9125,13 @@ The shared CLI contract checks absent program, link, and dispatcher reads
 against both binaries. Adapter tests cover populated numbered and legacy
 upgrades, rollback of a failed migration, and missing ledger entries.
 The Rust contention test covers both newly opened and retained readers.
+
+### Attachment-filtered program listings
+
+Attachment-filtered program listings classify recorded kernel links by live
+observation. A live link must belong to the recorded program. An absent link
+does not confirm attachment. Both implementations retry a transient EAGAIN
+once and treat persistent EAGAIN and other lookup failures as unknown. A live
+link resolves earlier unknown observations for its program. Programs that
+remain unknown are omitted from either filter with a warning. Other matching
+records are returned even when optional kernel program details are unavailable.

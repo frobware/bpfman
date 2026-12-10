@@ -377,12 +377,13 @@ func (f *fakeKernel) recordOp(op, name string, id uint32, err error) {
 // InjectKernelLink adds a link directly to the kernel state without going
 // through the normal attach flow. This simulates a link that exists in the
 // kernel but is not managed by bpfman.
-func (f *fakeKernel) InjectKernelLink(id kernel.LinkID, kind bpfman.LinkKind) {
+func (f *fakeKernel) InjectKernelLink(id kernel.LinkID, kind bpfman.LinkKind, programID kernel.ProgramID) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.links[id] = &bpfman.Link{
 		Record: bpfman.LinkRecord{
 			ID:           bpfman.LinkID(id),
+			ProgramID:    programID,
 			Kind:         kind,
 			KernelLinkID: &id,
 		},
@@ -721,14 +722,16 @@ func (f *fakeKernel) GetProgramStatsByID(_ context.Context, id kernel.ProgramID)
 }
 
 func (f *fakeKernel) GetLinkByID(_ context.Context, id kernel.LinkID) (kernel.Link, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	link, ok := f.links[id]
 	if !ok {
-		return kernel.Link{}, fmt.Errorf("link %d not found", id)
+		return kernel.Link{}, fmt.Errorf("link %d: %w", id, os.ErrNotExist)
 	}
 	return kernel.Link{
 		ID:        id,
 		LinkType:  link.Record.Kind.String(),
-		ProgramID: 0, // fakeKernel doesn't track program association
+		ProgramID: link.Record.ProgramID,
 	}, nil
 }
 

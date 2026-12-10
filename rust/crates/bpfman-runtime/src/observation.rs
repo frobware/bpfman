@@ -142,9 +142,8 @@ where
         )
     }
 
-    /// Observe every selected program's stored links with cancellation before
-    /// and after each observation. Missing links are inactive; failed inspection
-    /// is an error, even if another link already proves the program attached.
+    /// Select by live link evidence. An unknown attachment is excluded from
+    /// both filters unless another link confirms attachment.
     #[tracing::instrument(name = "program.list_by_attachment", level = "debug", skip_all, err)]
     pub fn list_entries_by_attachment_with_cancellation(
         &self,
@@ -152,38 +151,76 @@ where
         attachment: bpfman_core::AttachmentFilter,
         cancellation: &crate::Cancellation,
     ) -> Result<Vec<bpfman_model::ProgramListEntry>, ObservationError> {
-        let entries = self.list_entries_with_cancellation(filter, cancellation)?;
-        let selected: std::collections::BTreeSet<_> =
-            entries.iter().map(|entry| entry.record.id).collect();
-        let records = self
+        use bpfman_core::AttachmentState;
+        use bpfman_kernel::ErrorKind;
+        use bpfman_model::{LinkState, ProgramListEntry};
+        use std::collections::BTreeMap;
+
+        let programs = bpfman_core::select_records(
+            records(&self.store, self.lock_timeout, cancellation)?,
+            filter,
+        );
+        let mut states: BTreeMap<_, _> = programs
+            .iter()
+            .map(|program| (program.id, AttachmentState::Absent))
+            .collect();
+        let links = self
             .list_link_records_with_cancellation(cancellation)
             .map_err(Failure::from)?;
-        let mut links = Vec::new();
 
-        for record in records
-            .into_iter()
-            .filter(|record| selected.contains(&record.program_id))
-        {
+        for record in links {
             check(cancellation)?;
-            let observed = crate::link_observation::observe_record(
-                &self.kernel,
-                self.store.runtime(),
-                record,
-                cancellation,
-            );
+            let Some(state) = states.get_mut(&record.program_id) else {
+                continue;
+            };
+            if matches!(state, AttachmentState::Attached) {
+                continue;
+            }
+            let LinkState::Attached { kernel_id } = record.state else {
+                continue;
+            };
+            let mut observed = self.kernel.link_owner(kernel_id);
             check(cancellation)?;
-            links.push(observed.map_err(Failure::from)?);
+            if observed
+                .as_ref()
+                .is_err_and(|error| error.kind() == ErrorKind::Unsettled)
+            {
+                observed = self.kernel.link_owner(kernel_id);
+                check(cancellation)?;
+            }
+            let owner = match observed {
+                Ok(owner) => Ok(owner),
+                Err(error) if error.kind() == ErrorKind::Missing => Ok(None),
+                Err(error) => Err((kernel_id, error)),
+            };
+            state.observe(record.program_id, owner);
         }
 
-        check(cancellation)?;
-        Ok(bpfman_core::select_program_attachments(
-            entries
-                .into_iter()
-                .map(|entry| bpfman_model::ProgramListEntry::Managed(Box::new(entry)))
-                .collect(),
-            &links,
-            attachment,
-        ))
+        let mut entries = Vec::new();
+        for record in programs {
+            check(cancellation)?;
+            let state = &states[&record.id];
+            if let AttachmentState::Unknown((kernel_id, error)) = state {
+                let cause = std::iter::successors(Some(error as &dyn std::error::Error), |error| {
+                    error.source()
+                })
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(": ");
+                tracing::warn!(program_id = record.id.get(), kernel_link_id = kernel_id.get(), error = %cause, "attachment state unknown");
+            }
+            if state.matches(attachment) {
+                let kernel = Kernel(&self.kernel).program(record.id);
+                check(cancellation)?;
+                let kernel = kernel.ok().map(|(program, _)| program);
+                entries.push(ProgramListEntry::Managed(Box::new(ProgramEntry {
+                    record,
+                    kernel,
+                })));
+            }
+        }
+
+        Ok(entries)
     }
 
     /// Observe a managed record and its live kernel data without the writer lock.

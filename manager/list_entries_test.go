@@ -181,7 +181,7 @@ func TestListProgramEntriesAttachmentObservation(t *testing.T) {
 	programID := loadManagedTracepoint(t, fix, ctx, "selected")
 	first, second := kernel.LinkID(201), kernel.LinkID(202)
 	for _, id := range []kernel.LinkID{first, second} {
-		fix.Kernel.InjectKernelLink(id, bpfman.LinkKindTracepoint)
+		fix.Kernel.InjectKernelLink(id, bpfman.LinkKindTracepoint, programID)
 		_, err := fix.Store.CreateLink(ctx, bpfman.NewEphemeralLinkSpec(programID, &id,
 			bpfman.TracepointDetails{Group: "syscalls", Name: "sys_enter_kill"}))
 		require.NoError(t, err)
@@ -198,7 +198,7 @@ func TestListProgramEntriesAttachmentObservation(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, result.Programs, 1)
 		require.Equal(t, programID, result.Programs[0].ProgramID)
-		require.Equal(t, []kernel.LinkID{first, second}, k.lookups)
+		require.Equal(t, []kernel.LinkID{first, first, second}, k.lookups)
 	})
 
 	t.Run("failed link followed by a live link", func(t *testing.T) {
@@ -212,17 +212,36 @@ func TestListProgramEntriesAttachmentObservation(t *testing.T) {
 		require.Equal(t, []kernel.LinkID{first, second}, k.lookups)
 	})
 
-	t.Run("unknown attachment is not unattached", func(t *testing.T) {
+	t.Run("unknown attachment is excluded from both filters", func(t *testing.T) {
 		unattachedID := loadManagedTracepoint(t, fix, ctx, "unattached")
-		k := &attachmentLookupKernel{KernelOperations: fix.Kernel, linkErrors: map[kernel.LinkID]error{
-			first: unix.EPERM, second: unix.ENOENT,
-		}}
+		for _, problem := range []error{unix.EPERM, unix.EAGAIN} {
+			t.Run(problem.Error(), func(t *testing.T) {
+				k := &attachmentLookupKernel{KernelOperations: fix.Kernel, linkErrors: map[kernel.LinkID]error{
+					first: problem, second: unix.ENOENT,
+				}}
+				mgr := manager.NewObservations(rt, fix.Store, k, testLogger())
+
+				result, err := mgr.ListProgramEntries(ctx, bpfman.WithUnattached())
+				require.NoError(t, err)
+				require.Len(t, result.Programs, 1)
+				require.Equal(t, unattachedID, result.Programs[0].ProgramID)
+
+				result, err = mgr.ListProgramEntries(ctx, bpfman.WithAttached())
+				require.NoError(t, err)
+				require.Empty(t, result.Programs)
+			})
+		}
+	})
+
+	t.Run("a reused link ID belongs to another program", func(t *testing.T) {
+		fix.Kernel.InjectKernelLink(first, bpfman.LinkKindTracepoint, programID+1)
+		t.Cleanup(func() { fix.Kernel.InjectKernelLink(first, bpfman.LinkKindTracepoint, programID) })
+		k := &attachmentLookupKernel{KernelOperations: fix.Kernel, linkErrors: map[kernel.LinkID]error{second: unix.ENOENT}}
 		mgr := manager.NewObservations(rt, fix.Store, k, testLogger())
 
-		result, err := mgr.ListProgramEntries(ctx, bpfman.WithUnattached())
+		result, err := mgr.ListProgramEntries(ctx, bpfman.WithAttached())
 		require.NoError(t, err)
-		require.Len(t, result.Programs, 1)
-		require.Equal(t, unattachedID, result.Programs[0].ProgramID)
+		require.Empty(t, result.Programs)
 	})
 
 	t.Run("unavailable program details", func(t *testing.T) {
@@ -248,7 +267,7 @@ func TestListProgramEntriesObservesOnlySelectedLinks(t *testing.T) {
 	unrelated := loadManagedTracepoint(t, fix, ctx, "unrelated")
 
 	for prog, id := range map[kernel.ProgramID]kernel.LinkID{selected: 201, unrelated: 202} {
-		fix.Kernel.InjectKernelLink(id, bpfman.LinkKindTracepoint)
+		fix.Kernel.InjectKernelLink(id, bpfman.LinkKindTracepoint, prog)
 		_, err := fix.Store.CreateLink(ctx, bpfman.NewEphemeralLinkSpec(prog, &id,
 			bpfman.TracepointDetails{Group: "syscalls", Name: "sys_enter_kill"}))
 		require.NoError(t, err)

@@ -39,6 +39,7 @@ struct State {
     cancel: Option<(&'static str, Cancellation)>,
     disappear: Option<NonZeroU32>,
     disappear_link: Option<NonZeroU32>,
+    unsettled_link_once: bool,
     repeat_id: bool,
 }
 
@@ -273,6 +274,21 @@ fn sqlite_inventory_preserves_managed_identity_and_observation_failures() {
 }
 
 impl LinkObservations for FakeKernel {
+    fn link_owner(&self, id: NonZeroU32) -> Result<Option<NonZeroU32>, Error> {
+        let mut state = self.enter("link owner")?;
+        if std::mem::take(&mut state.unsettled_link_once) {
+            return Err(failure(ErrorKind::Unsettled));
+        }
+        if state.disappear_link == Some(id) {
+            state.links.remove(&id);
+        }
+        state
+            .links
+            .get(&id)
+            .map(|link| Some(link.program_id))
+            .ok_or_else(|| failure(ErrorKind::Missing))
+    }
+
     fn tracepoint_link(&self, id: NonZeroU32) -> Result<KernelLink, Error> {
         let mut state = self.enter("tracepoint link")?;
         if state.disappear_link == Some(id) {
@@ -532,48 +548,107 @@ where
         .pins
         .insert(pending.id, link.clone());
 
-    // Every selected link is inspected: permission and malformed observation
-    // failures cannot be hidden by another active link or turned into absence.
-    for operation in ["tracepoint link", "tracepoint pin"] {
-        for kind in [ErrorKind::Unavailable, ErrorKind::InvalidData] {
-            fake.state.lock().expect("kernel").fault = Some((operation, kind));
-            for filter in [attached, unattached] {
-                assert_eq!(
-                    app.list_entries_by_attachment(&Default::default(), filter)
-                        .expect_err("failed observation")
-                        .kind(),
-                    ObservationErrorKind::Unavailable
-                );
-            }
-        }
-        for fault in [
-            None,
-            Some((operation, ErrorKind::Unavailable)),
-            Some((operation, ErrorKind::Missing)),
-        ] {
-            let cancellation = Cancellation::new();
-            {
-                let mut state = fake.state.lock().expect("kernel");
-                state.fault = fault;
-                state.cancel = Some((operation, cancellation.clone()));
-                state.calls.clear();
-            }
-            assert_eq!(
-                app.list_entries_by_attachment_with_cancellation(
-                    &Default::default(),
-                    attached,
-                    &cancellation,
-                )
-                .expect_err("cancel during link observation")
-                .kind(),
-                ObservationErrorKind::Cancelled
-            );
-            assert_eq!(
-                fake.state.lock().expect("kernel").calls.last(),
-                Some(&operation)
+    for kind in [
+        ErrorKind::Unavailable,
+        ErrorKind::InvalidData,
+        ErrorKind::Unsettled,
+    ] {
+        fake.state.lock().expect("kernel").fault = Some(("link owner", kind));
+        for filter in [attached, unattached] {
+            assert!(
+                app.list_entries_by_attachment(&Default::default(), filter)
+                    .expect("unknown attachment is omitted")
+                    .is_empty()
             );
         }
     }
+
+    // Pin and program details are independent of successful link evidence.
+    for operation in ["tracepoint pin", "program"] {
+        fake.state.lock().expect("kernel").fault = Some((operation, ErrorKind::Unavailable));
+        let rows = app
+            .list_entries_by_attachment(&Default::default(), attached)
+            .expect("confirmed attachment");
+        assert_eq!(rows.len(), 1);
+        if operation == "program" {
+            assert!(
+                matches!(rows.as_slice(), [bpfman_model::ProgramListEntry::Managed(p)] if p.kernel.is_none())
+            );
+        }
+    }
+
+    for fault in [
+        None,
+        Some(("link owner", ErrorKind::Unavailable)),
+        Some(("link owner", ErrorKind::Missing)),
+    ] {
+        let cancellation = Cancellation::new();
+        {
+            let mut state = fake.state.lock().expect("kernel");
+            state.fault = fault;
+            state.cancel = Some(("link owner", cancellation.clone()));
+            state.calls.clear();
+        }
+        assert_eq!(
+            app.list_entries_by_attachment_with_cancellation(
+                &Default::default(),
+                attached,
+                &cancellation,
+            )
+            .expect_err("cancel during link observation")
+            .kind(),
+            ObservationErrorKind::Cancelled
+        );
+        assert_eq!(
+            fake.state.lock().expect("kernel").calls.last(),
+            Some(&"link owner")
+        );
+    }
+    {
+        let mut state = fake.state.lock().expect("kernel");
+        state.cancel = None;
+        state.fault = None;
+        state.calls.clear();
+        state.unsettled_link_once = true;
+    }
+    assert_eq!(
+        app.list_entries_by_attachment(&matching, attached)
+            .expect("retryable lookup recovered")
+            .len(),
+        1
+    );
+    assert_eq!(
+        fake.state.lock().expect("kernel").calls,
+        ["link owner", "link owner", "program"]
+    );
+
+    // A stale ID reused by a different link type is still an owner lookup.
+    {
+        let mut state = fake.state.lock().expect("kernel");
+        state.links.insert(
+            link.id,
+            KernelLink {
+                id: link.id,
+                program_id: NonZeroU32::new(id.get() + 1).expect("foreign program"),
+                details: KernelLinkDetails::Tracing {
+                    attach_type: 24,
+                    target_obj_id: 0,
+                    target_btf_id: 0,
+                },
+            },
+        );
+        state.calls.clear();
+    }
+    assert_eq!(
+        app.list_entries_by_attachment(&matching, unattached)
+            .expect("reused link cannot provide attachment")
+            .len(),
+        1
+    );
+    assert_eq!(
+        fake.state.lock().expect("kernel").calls,
+        ["link owner", "program"]
+    );
     {
         let mut state = fake.state.lock().expect("kernel");
         state.cancel = None;
