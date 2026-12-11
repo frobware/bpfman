@@ -70,9 +70,53 @@ pub trait ProgramReader {
     /// Validate current format compatibility on every read.
     fn read_records(&mut self) -> Result<Vec<StoredProgram>, Error>;
 
+    /// Read selected records and their kernel link candidates in one snapshot.
+    /// The predicate runs on stored program fields before link identities are added.
+    fn read_attachment_snapshot(
+        &mut self,
+        select: &mut dyn FnMut(&StoredProgram) -> bool,
+    ) -> Result<AttachmentSnapshot, Error>;
+
     /// Read one complete record and its map-set users in the same fresh snapshot.
     /// Only absence returns None. Unrelated records need not be decoded.
     fn read_record(&mut self, id: NonZeroU32) -> Result<Option<ProgramSnapshot>, Error>;
+}
+
+/// Stored inputs for live attachment classification.
+pub struct AttachmentSnapshot {
+    /// Selected records ordered by program ID.
+    pub programs: Vec<StoredProgram>,
+    /// Candidates for selected programs ordered by managed link ID.
+    pub candidates: Vec<AttachmentCandidate>,
+}
+
+/// Kernel attachment evidence projected from a decoded stored link.
+pub struct AttachmentCandidate {
+    program_id: NonZeroU32,
+    kernel_link_id: NonZeroU32,
+}
+
+impl AttachmentCandidate {
+    /// Project decoded attachment state. Pending intent has no kernel candidate.
+    pub fn from_link(link: &bpfman_model::StoredLink) -> Option<Self> {
+        let bpfman_model::LinkState::Attached { kernel_id } = link.state else {
+            return None;
+        };
+        Some(Self {
+            program_id: link.program_id,
+            kernel_link_id: kernel_id,
+        })
+    }
+
+    /// Recorded owner of the link.
+    pub fn program_id(&self) -> NonZeroU32 {
+        self.program_id
+    }
+
+    /// Kernel link ID observed in the store snapshot.
+    pub fn kernel_link_id(&self) -> NonZeroU32 {
+        self.kernel_link_id
+    }
 }
 
 /// One stored program and the identities sharing its map set, read atomically.

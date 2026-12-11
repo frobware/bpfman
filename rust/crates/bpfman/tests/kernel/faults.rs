@@ -190,6 +190,13 @@ impl<R: ProgramReader> ProgramReader for Reader<R> {
         self.reader.read_records()
     }
 
+    fn read_attachment_snapshot(
+        &mut self,
+        select: &mut dyn FnMut(&StoredProgram) -> bool,
+    ) -> Result<bpfman_store::AttachmentSnapshot, Error> {
+        self.reader.read_attachment_snapshot(select)
+    }
+
     fn read_record(
         &mut self,
         id: NonZeroU32,

@@ -493,6 +493,34 @@ fn retained_handle_is_revalidated_for_mutation_preflight<S: TestStore>(backend: 
     assert!(store.records(&runtime).is_empty());
 }
 
+#[test]
+fn attachment_snapshot_failure_preserves_cancellation() {
+    use crate::{Cancellation, ObservationErrorKind};
+    use bpfman_core::{AttachmentFilter, ProgramFilter};
+
+    for (cancel, expected) in [
+        (false, ObservationErrorKind::Unavailable),
+        (true, ObservationErrorKind::Cancelled),
+    ] {
+        let (_temp, _runtime, store, bpfman) = setup(bpfman_store_sqlite::Backend);
+        let cancellation = Cancellation::new();
+        store.fail("attachment snapshot", ErrorKind::InvalidData);
+        if cancel {
+            store.cancel_at("attachment snapshot", &cancellation);
+        }
+
+        let error = bpfman
+            .list_entries_by_attachment_with_cancellation(
+                &ProgramFilter::default(),
+                AttachmentFilter::Attached,
+                &cancellation,
+            )
+            .expect_err("attachment snapshot failed");
+        assert_eq!(error.kind(), expected);
+        assert_eq!(store.calls(), ["attachment snapshot"]);
+    }
+}
+
 macro_rules! backend_tests {
     ($module:ident, $backend:expr) => {
         mod $module {

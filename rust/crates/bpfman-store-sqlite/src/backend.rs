@@ -132,6 +132,13 @@ impl ProgramReader for Store {
         Store::read_records(self).map_err(Into::into)
     }
 
+    fn read_attachment_snapshot(
+        &mut self,
+        select: &mut dyn FnMut(&StoredProgram) -> bool,
+    ) -> Result<bpfman_store::AttachmentSnapshot, Error> {
+        crate::records::read_attachment_snapshot(self, select).map_err(Into::into)
+    }
+
     #[tracing::instrument(name = "store.read_record", level = "debug", skip_all, fields(program_id = id.get()), err)]
     fn read_record(
         &mut self,

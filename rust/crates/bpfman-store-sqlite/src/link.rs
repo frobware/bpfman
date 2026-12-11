@@ -319,34 +319,38 @@ impl LinkReader for Store {
             .read(|connection| {
                 let tx = connection.transaction()?;
                 open::require_supported(open::schema_version(&tx)?)?;
-                let mut links = queries::stored_links(&tx, None)?
-                    .iter()
-                    .filter(|row| row.kind != "xdp" && row.kind != "tc")
-                    .map(decode)
-                    .collect::<Result<Vec<_>, _>>()?;
-                let rows = queries::xdp::rows(&tx, None, None)?;
-                let mut groups = std::collections::BTreeMap::new();
-                for row in rows {
-                    groups
-                        .entry((row.nsid, row.ifindex))
-                        .or_insert_with(Vec::new)
-                        .push(row);
-                }
-                for rows in groups.values() {
-                    if let Some(snapshot) = crate::xdp::decode_rows(rows)? {
-                        links.extend(snapshot.members().iter().map(|s| s.member.clone()));
-                    }
-                }
-                for snapshot in crate::tc::snapshots(&tx)? {
-                    links.extend(snapshot.members().iter().map(|m| m.member.clone()));
-                }
-                bpfman_model::tcx_positions(&mut links);
-                links.sort_by_key(|l| l.id);
-                Ok(links)
+                read_all(&tx)
             })
             .map_err(crate::Error::from)
             .map_err(Into::into)
     }
+}
+
+pub(super) fn read_all(connection: &Connection) -> Result<Vec<StoredLink>, Failure> {
+    let mut links = queries::stored_links(connection, None)?
+        .iter()
+        .filter(|row| row.kind != "xdp" && row.kind != "tc")
+        .map(decode)
+        .collect::<Result<Vec<_>, _>>()?;
+    let rows = queries::xdp::rows(connection, None, None)?;
+    let mut groups = std::collections::BTreeMap::new();
+    for row in rows {
+        groups
+            .entry((row.nsid, row.ifindex))
+            .or_insert_with(Vec::new)
+            .push(row);
+    }
+    for rows in groups.values() {
+        if let Some(snapshot) = crate::xdp::decode_rows(rows)? {
+            links.extend(snapshot.members().iter().map(|s| s.member.clone()));
+        }
+    }
+    for snapshot in crate::tc::snapshots(connection)? {
+        links.extend(snapshot.members().iter().map(|m| m.member.clone()));
+    }
+    bpfman_model::tcx_positions(&mut links);
+    links.sort_by_key(|l| l.id);
+    Ok(links)
 }
 
 fn read_by_program(

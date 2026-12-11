@@ -5,9 +5,13 @@ use rusqlite::Connection;
 #[path = "../../../tests/support/schema.rs"]
 mod schema;
 
+pub(super) fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
+    schema::initialize(connection)
+}
+
 pub(super) fn database() -> rusqlite::Result<Connection> {
     let mut connection = Connection::open_in_memory()?;
-    schema::initialize(&mut connection)?;
+    initialize(&mut connection)?;
     Ok(connection)
 }
 

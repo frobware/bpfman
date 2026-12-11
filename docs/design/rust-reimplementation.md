@@ -9128,8 +9128,10 @@ The Rust contention test covers both newly opened and retained readers.
 
 ### Attachment-filtered program listings
 
-Attachment-filtered program listings classify recorded kernel links by live
-observation. A live link must belong to the recorded program. An absent link
+Both implementations read selected program records and their attachment
+candidates in one schema-validated SQLite snapshot. The transaction ends
+before either implementation probes the live kernel. Rust derives candidates
+from the same validated link model used by link listing. A live link must belong to the recorded program. An absent link
 does not confirm attachment. Both implementations retry a transient EAGAIN
 once and treat persistent EAGAIN and other lookup failures as unknown. A live
 link resolves earlier unknown observations for its program. Programs that

@@ -129,7 +129,7 @@ where
 {
     /// List managed programs selected by active kernel links, without taking
     /// the writer lock. Both attachment selections exclude unmanaged programs.
-    /// Store, program, link and pin observations form independent snapshots.
+    /// Stored programs and link candidates share a snapshot. Kernel probes follow.
     pub fn list_entries_by_attachment(
         &self,
         filter: &bpfman_core::ProgramFilter,
@@ -153,32 +153,29 @@ where
     ) -> Result<Vec<bpfman_model::ProgramListEntry>, ObservationError> {
         use bpfman_core::AttachmentState;
         use bpfman_kernel::ErrorKind;
-        use bpfman_model::{LinkState, ProgramListEntry};
+        use bpfman_model::ProgramListEntry;
         use std::collections::BTreeMap;
 
-        let programs = bpfman_core::select_records(
-            records(&self.store, self.lock_timeout, cancellation)?,
-            filter,
-        );
-        let mut states: BTreeMap<_, _> = programs
+        let snapshot = self.store.read(self.lock_timeout, cancellation, |reader| {
+            reader.read_attachment_snapshot(&mut |program| filter.matches_record(program))
+        });
+        check(cancellation)?;
+        let snapshot = snapshot.map_err(Failure::from)?;
+        let mut states: BTreeMap<_, _> = snapshot
+            .programs
             .iter()
             .map(|program| (program.id, AttachmentState::Absent))
             .collect();
-        let links = self
-            .list_link_records_with_cancellation(cancellation)
-            .map_err(Failure::from)?;
 
-        for record in links {
+        for candidate in snapshot.candidates {
             check(cancellation)?;
-            let Some(state) = states.get_mut(&record.program_id) else {
+            let Some(state) = states.get_mut(&candidate.program_id()) else {
                 continue;
             };
             if matches!(state, AttachmentState::Attached) {
                 continue;
             }
-            let LinkState::Attached { kernel_id } = record.state else {
-                continue;
-            };
+            let kernel_id = candidate.kernel_link_id();
             let mut observed = self.kernel.link_owner(kernel_id);
             check(cancellation)?;
             if observed
@@ -193,11 +190,11 @@ where
                 Err(error) if error.kind() == ErrorKind::Missing => Ok(None),
                 Err(error) => Err((kernel_id, error)),
             };
-            state.observe(record.program_id, owner);
+            state.observe(candidate.program_id(), owner);
         }
 
         let mut entries = Vec::new();
-        for record in programs {
+        for record in snapshot.programs {
             check(cancellation)?;
             let state = &states[&record.id];
             if let AttachmentState::Unknown((kernel_id, error)) = state {

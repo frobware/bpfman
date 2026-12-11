@@ -26,6 +26,12 @@ impl ProgramFilter {
             && self.selector.matches(metadata)
     }
 
+    /// Match the stored type and metadata of a program record.
+    pub fn matches_record(&self, program: &bpfman_model::StoredProgram) -> bool {
+        (self.types.is_empty() || self.types.contains(&program.spec.kind()))
+            && self.matches_metadata(&program.metadata)
+    }
+
     fn selects_unmanaged(&self) -> bool {
         self.application.as_ref().is_none_or(String::is_empty)
             && self.metadata.is_empty()
@@ -105,10 +111,7 @@ pub fn select_records(
 ) -> Vec<bpfman_model::StoredProgram> {
     let mut selected: Vec<_> = records
         .into_iter()
-        .filter(|p| {
-            (filter.types.is_empty() || filter.types.contains(&p.spec.kind()))
-                && filter.matches_metadata(&p.metadata)
-        })
+        .filter(|program| filter.matches_record(program))
         .collect();
     selected.sort_by_key(|p| p.id);
     selected

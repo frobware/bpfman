@@ -186,28 +186,63 @@ impl Store {
 fn read(connection: &mut rusqlite::Connection) -> Result<Vec<StoredProgram>, Failure> {
     let tx = connection.transaction()?;
     require_supported(schema_version(&tx)?)?;
-    let mut records = queries::programs(&tx)?
+    let mut records = program_records(&tx)?;
+    populate_links(&tx, &mut records)?;
+    Ok(records)
+}
+
+pub(super) fn read_attachment_snapshot(
+    store: &Store,
+    select: &mut dyn FnMut(&StoredProgram) -> bool,
+) -> Result<bpfman_store::AttachmentSnapshot, Error> {
+    store
+        .reader
+        .read(|connection| {
+            let tx = connection.transaction()?;
+            require_supported(schema_version(&tx)?)?;
+            let mut programs = program_records(&tx)?;
+            programs.retain(select);
+            let mut candidates = Vec::new();
+            if !programs.is_empty() {
+                for link in crate::link::read_all(&tx)? {
+                    if let Ok(index) = programs.binary_search_by_key(&link.program_id, |p| p.id) {
+                        programs[index].links.push(link.id);
+                        candidates.extend(bpfman_store::AttachmentCandidate::from_link(&link));
+                    }
+                }
+            }
+            Ok(bpfman_store::AttachmentSnapshot {
+                programs,
+                candidates,
+            })
+        })
+        .map_err(Error::from)
+}
+
+fn program_records(connection: &rusqlite::Connection) -> Result<Vec<StoredProgram>, Failure> {
+    queries::programs(connection)?
         .into_iter()
         .map(decode)
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect()
+}
 
-    for row in queries::links(&tx)? {
+fn populate_links(
+    connection: &rusqlite::Connection,
+    records: &mut [StoredProgram],
+) -> Result<(), Failure> {
+    for row in queries::links(connection)? {
         let program = row.program_id;
-        let raw = row.link_id;
-        let link = u64::try_from(raw)
+        let link = u64::try_from(row.link_id)
             .ok()
             .and_then(NonZeroU64::new)
             .ok_or_else(|| invalid(program, "invalid link ID"))?;
 
-        if let Some(record) = records
-            .iter_mut()
-            .find(|p| i64::from(p.id.get()) == program)
-        {
+        if let Ok(index) = records.binary_search_by_key(&program, |p| i64::from(p.id.get())) {
+            let record = &mut records[index];
             record.links.push(link);
         }
     }
-
-    Ok(records)
+    Ok(())
 }
 
 pub(super) fn read_record(
