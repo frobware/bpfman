@@ -69,11 +69,10 @@ fn insert(
 ) -> Result<(), Failure> {
     let mut shared_names = std::collections::BTreeSet::new();
     if record.map_owner == Some(record.id)
-        || record.shared_maps.iter().any(|name| {
-            name.is_empty()
-                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                || !shared_names.insert(name)
-        })
+        || record
+            .shared_maps
+            .iter()
+            .any(|name| !shared_names.insert(name))
     {
         return Err(Failure::InvalidRecord {
             id: i64::from(record.id.get()),

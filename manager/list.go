@@ -5,13 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/bpfman/bpfman"
 	"github.com/bpfman/bpfman/dispatcher"
+	"github.com/bpfman/bpfman/fs"
 	"github.com/bpfman/bpfman/inspect"
 	"github.com/bpfman/bpfman/kernel"
 	"github.com/bpfman/bpfman/lock"
@@ -79,9 +79,13 @@ func (m *Observations) Get(ctx context.Context, programID kernel.ProgramID) (bpf
 		}
 	}
 
-	bpffs := m.rt.BPFFS()
-	scanner := bpffs.Scanner()
-	bc := m.rt.Bytecode()
+	bpffs := m.layout.BPFFS()
+	scanner, err := m.openPins()
+	if err != nil {
+		return bpfman.Program{}, err
+	}
+	defer scanner.Close()
+	bc := m.layout.Bytecode()
 
 	// Build links with spec + status
 	var links []bpfman.Link
@@ -140,7 +144,7 @@ func (m *Observations) Get(ctx context.Context, programID kernel.ProgramID) (bpf
 	// characters, but pins use the full ELF section name.
 	var mapStatuses []bpfman.MapStatus
 	mapDir := bpffs.MapPinDir(mapOwner)
-	if entries, err := os.ReadDir(mapDir.String()); err == nil {
+	if entries, err := scanner.MapPinEntries(mapOwner); err == nil {
 		matched := make(map[int]bool)
 		for _, entry := range entries {
 			if entry.IsDir() {
@@ -148,6 +152,9 @@ func (m *Observations) Get(ctx context.Context, programID kernel.ProgramID) (bpf
 			}
 			name := entry.Name()
 			pinPath := filepath.Join(mapDir.String(), name)
+			if !scanner.PathExists(pinPath) {
+				continue
+			}
 
 			ms := bpfman.MapStatus{
 				PinPath: bpfman.MapPinPath(pinPath),
@@ -184,7 +191,12 @@ func (m *Observations) Get(ctx context.Context, programID kernel.ProgramID) (bpf
 				continue
 			}
 
-			pinPath := bpffs.MapPinPath(mapOwner, km.Name)
+			pinName, err := fs.ParseMapPinName(km.Name)
+			if err != nil {
+				mapStatuses = append(mapStatuses, bpfman.MapStatus{Map: km})
+				continue
+			}
+			pinPath := bpffs.MapPinPath(mapOwner, pinName)
 			mapStatuses = append(mapStatuses, bpfman.MapStatus{
 				Map:     km,
 				PinPath: pinPath,
@@ -200,7 +212,12 @@ func (m *Observations) Get(ctx context.Context, programID kernel.ProgramID) (bpf
 				continue
 			}
 
-			pinPath := bpffs.MapPinPath(mapOwner, km.Name)
+			pinName, err := fs.ParseMapPinName(km.Name)
+			if err != nil {
+				mapStatuses = append(mapStatuses, bpfman.MapStatus{Map: km})
+				continue
+			}
+			pinPath := bpffs.MapPinPath(mapOwner, pinName)
 			mapStatuses = append(mapStatuses, bpfman.MapStatus{
 				Map:     km,
 				PinPath: pinPath,
@@ -232,7 +249,11 @@ func (m *Observations) Get(ctx context.Context, programID kernel.ProgramID) (bpf
 // orphans (InFS without InStore, etc.) without re-running the
 // three enumerations themselves.
 func (m *Manager) Snapshot(ctx context.Context) (*inspect.Observation, error) {
-	scanner := m.rt.BPFFS().Scanner()
+	scanner, err := m.openPins()
+	if err != nil {
+		return nil, err
+	}
+	defer scanner.Close()
 	return inspect.Snapshot(ctx, m.store, m.kernel, scanner)
 }
 
@@ -405,7 +426,12 @@ func (m *Observations) GetLinkInfoWithProgram(ctx context.Context, linkID bpfman
 	if err != nil {
 		return inspect.LinkInfo{}, "", err
 	}
-	return inspect.ObserveLink(ctx, record, m.kernel, m.rt.BPFFS().Scanner()), name, nil
+	scanner, err := m.openPins()
+	if err != nil {
+		return inspect.LinkInfo{}, "", err
+	}
+	defer scanner.Close()
+	return inspect.ObserveLink(ctx, record, m.kernel, scanner), name, nil
 }
 
 func readObservation[T any](ctx context.Context, store platform.ObservationStore, read func(platform.ObservationReader) (T, error)) (T, error) {
@@ -442,7 +468,11 @@ func (m *Manager) ProgramName(ctx context.Context, programID kernel.ProgramID) (
 // ordering ever does. It also matches Rust bpfman, whose CSI resolves
 // the first match over the kernel's ascending-ID program iteration.
 func (m *Manager) FindLoadedProgramByMetadata(ctx context.Context, key, value string) (bpfman.ProgramRecord, kernel.ProgramID, error) {
-	scanner := m.rt.BPFFS().Scanner()
+	scanner, err := m.openPins()
+	if err != nil {
+		return bpfman.ProgramRecord{}, 0, err
+	}
+	defer scanner.Close()
 	obs, err := inspect.Snapshot(ctx, m.store, m.kernel, scanner)
 	if err != nil {
 		return bpfman.ProgramRecord{}, 0, fmt.Errorf("snapshot: %w", err)
@@ -479,7 +509,11 @@ func (m *Manager) FindLoadedProgramByMetadata(ctx context.Context, key, value st
 func (m *Manager) ListPrograms(ctx context.Context, opts ...bpfman.ListOption) ([]bpfman.Program, error) {
 	filter := bpfman.ApplyListOptions(opts...)
 
-	scanner := m.rt.BPFFS().Scanner()
+	scanner, err := m.openPins()
+	if err != nil {
+		return nil, err
+	}
+	defer scanner.Close()
 	obs, err := inspect.Snapshot(ctx, m.store, m.kernel, scanner)
 	if err != nil {
 		return nil, fmt.Errorf("snapshot: %w", err)
@@ -555,7 +589,15 @@ func (m *Observations) ListProgramEntries(ctx context.Context, opts ...bpfman.Li
 	if err != nil {
 		return bpfman.ProgramListResult{}, fmt.Errorf("snapshot: %w", err)
 	}
-	obs := inspect.Observe(ctx, records, m.kernel, m.rt.BPFFS().Scanner())
+	scanner, err := m.openPins()
+	if err != nil {
+		return bpfman.ProgramListResult{}, err
+	}
+	defer scanner.Close()
+	obs := inspect.Observe(ctx, records, m.kernel, scanner)
+	if err := ctx.Err(); err != nil {
+		return bpfman.ProgramListResult{}, err
+	}
 
 	entries := []bpfman.ProgramListEntry{}
 	for _, row := range obs.Programs {
@@ -582,26 +624,6 @@ func (m *Observations) ListProgramEntries(ctx context.Context, opts ...bpfman.Li
 		return cmp.Compare(a.ProgramID, b.ProgramID)
 	})
 
-	return bpfman.ProgramListResult{Programs: entries}, nil
-}
-
-// ListUnmanagedProgramEntries lists kernel programs when no managed store exists.
-func ListUnmanagedProgramEntries(ctx context.Context, source platform.KernelSource, opts ...bpfman.ListOption) (bpfman.ProgramListResult, error) {
-	filter := bpfman.ApplyListOptions(opts...)
-	entries := []bpfman.ProgramListEntry{}
-	if filter.IncludeUnmanaged() {
-		for program, err := range source.Programs(ctx) {
-			if err == nil && filter.MatchesKernelOnly(program.ProgramType) {
-				entries = append(entries, kernelOnlyProgramEntry(program))
-			}
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return bpfman.ProgramListResult{}, err
-	}
-	slices.SortFunc(entries, func(a, b bpfman.ProgramListEntry) int {
-		return cmp.Compare(a.ProgramID, b.ProgramID)
-	})
 	return bpfman.ProgramListResult{Programs: entries}, nil
 }
 

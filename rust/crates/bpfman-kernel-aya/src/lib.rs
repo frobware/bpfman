@@ -3,6 +3,7 @@
 //! BPF ABI types and syscalls stay private. Filesystem traversal is delegated
 //! to bpfman-fs, which verifies the adopted runtime and canonical pin locations.
 
+use bpfman_model::MapPinName;
 mod backend;
 mod failure;
 mod function_tracing;
@@ -61,7 +62,7 @@ pub struct LoadedObject {
     native: Option<std::os::fd::OwnedFd>,
     bpf: aya::Ebpf,
     name: String,
-    maps: Vec<String>,
+    maps: Vec<MapPinName>,
 }
 
 /// Owned, loaded dispatcher. Dropping it releases only local handles.

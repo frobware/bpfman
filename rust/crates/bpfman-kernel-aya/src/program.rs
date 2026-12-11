@@ -4,6 +4,7 @@ use crate::{
 };
 use bpfman_fs::{MapDirectory, MapPin, PreparedLoad, ProgramPin, RuntimeWriter};
 use bpfman_kernel::{Acquisition, Error, ProgramLoad, ProgramResources, Removal, UnloadArtifacts};
+use bpfman_model::MapPinName;
 use bpfman_model::{ProgramSpec, Symbol};
 use std::{collections::BTreeMap, num::NonZeroU32};
 
@@ -37,7 +38,7 @@ impl ProgramResources for Kernel {
         id: NonZeroU32,
         set: NonZeroU32,
         remove_maps: bool,
-        shared: &[String],
+        shared: &[MapPinName],
     ) -> Result<UnloadArtifacts<Self>, Error> {
         let inventory = crate::maps::inventory(w, id, set)?;
         let a = w
@@ -98,7 +99,7 @@ impl ProgramLoad for Kernel {
         &self,
         _w: &RuntimeWriter<'_>,
         bytes: &[u8],
-        maps: &[String],
+        maps: &[MapPinName],
         globals: &BTreeMap<String, Vec<u8>>,
         spec: &ProgramSpec,
     ) -> Result<LoadedObject, Error> {
@@ -110,7 +111,7 @@ impl ProgramLoad for Kernel {
         w: &RuntimeWriter<'_>,
         p: &PreparedLoad,
         bytes: &[u8],
-        shared: &[String],
+        shared: &[MapPinName],
         owner: Option<NonZeroU32>,
     ) -> Result<Vec<MapPin>, bpfman_core::EffectFailure<Vec<MapPin>, Error>> {
         if owner.is_some() {
@@ -124,11 +125,11 @@ impl ProgramLoad for Kernel {
         &self,
         w: &RuntimeWriter<'_>,
         bytes: &[u8],
-        maps: &[String],
+        maps: &[MapPinName],
         globals: &BTreeMap<String, Vec<u8>>,
         spec: &ProgramSpec,
         owner: Option<NonZeroU32>,
-        shared: &[String],
+        shared: &[MapPinName],
         new_shared: &[MapPin],
     ) -> Result<LoadedObject, Error> {
         if owner.is_none() && shared.is_empty() {
@@ -148,7 +149,7 @@ impl ProgramLoad for Kernel {
         &self,
         w: &RuntimeWriter<'_>,
         set: NonZeroU32,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<Vec<MapPinName>, Error> {
         w.shared_map_names(self, set).map_err(filesystem)
     }
 
@@ -162,23 +163,27 @@ impl ProgramLoad for Kernel {
             return w
                 .directory()
                 .read_map_pins(self, owner)
-                .map(|maps| maps.into_iter().map(|m| (m.name, m.id)).collect())
+                .map(|maps| {
+                    maps.into_iter()
+                        .map(|m| (m.name.as_str().to_owned(), m.id))
+                        .collect()
+                })
                 .map_err(filesystem);
         }
         k.maps
             .iter()
             .map(|name| {
-                let map = k.bpf.map(name).ok_or_else(|| {
+                let map = k.bpf.map(name.as_str()).ok_or_else(|| {
                     Error::from(crate::failure::LoadCause::Invalid(
                         "loaded map disappeared".into(),
                     ))
                 })?;
-                Ok((name.clone(), crate::object::map_id(map)?))
+                Ok((name.as_str().to_owned(), crate::object::map_id(map)?))
             })
             .collect()
     }
 
-    fn map_names(k: &LoadedObject) -> &[String] {
+    fn map_names(k: &LoadedObject) -> &[MapPinName] {
         &k.maps
     }
 
@@ -212,14 +217,17 @@ impl ProgramLoad for Kernel {
         w: &RuntimeWriter<'_>,
         k: &LoadedObject,
         d: &MapDirectory,
-        name: &str,
+        name: &MapPinName,
     ) -> Acquisition<MapPin> {
-        let resource = k.bpf.map(name).ok_or_else(|| bpfman_core::EffectFailure {
-            cause: Error::from(crate::failure::LoadCause::Invalid(
-                "missing loaded map".into(),
-            )),
-            remaining: None,
-        })?;
+        let resource = k
+            .bpf
+            .map(name.as_str())
+            .ok_or_else(|| bpfman_core::EffectFailure {
+                cause: Error::from(crate::failure::LoadCause::Invalid(
+                    "missing loaded map".into(),
+                )),
+                remaining: None,
+            })?;
         d.pin_map(w, name, &crate::pinning::MapRef(resource))
             .map_err(map)
     }

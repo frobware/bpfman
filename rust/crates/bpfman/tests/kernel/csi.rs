@@ -155,7 +155,7 @@ pub(super) fn published_maps() {
                 .map(|name| {
                     (
                         name.clone(),
-                        aya::maps::MapInfo::from_pin(target.join(name))
+                        aya::maps::MapInfo::from_pin(target.join(name.as_str()))
                             .expect("published map")
                             .id(),
                     )

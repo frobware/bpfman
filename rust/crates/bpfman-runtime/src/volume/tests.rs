@@ -4,11 +4,11 @@ use super::*;
 fn pins() -> Vec<ObservedMapPin> {
     vec![
         ObservedMapPin {
-            name: "first".into(),
+            name: "first".parse().expect("map name"),
             id: 7,
         },
         ObservedMapPin {
-            name: "second".into(),
+            name: "second".parse().expect("map name"),
             id: 9,
         },
     ]
@@ -23,7 +23,10 @@ fn published_maps_do_not_need_to_be_used_by_one_function() {
     for used in [Some([7].as_slice()), None] {
         admit_maps(
             "app",
-            &["first".into(), "second".into()],
+            &[
+                "first".parse().expect("map name"),
+                "second".parse().expect("map name"),
+            ],
             &pins(),
             Some(&inventory()),
             used,
@@ -39,7 +42,7 @@ fn replaced_identity_is_rejected_even_if_the_function_uses_it() {
     assert_eq!(
         admit_maps(
             "app",
-            &["second".into()],
+            &["second".parse().expect("map name")],
             &observed,
             Some(&inventory()),
             Some(&[7, 11])
@@ -54,14 +57,14 @@ fn replaced_identity_is_rejected_even_if_the_function_uses_it() {
 fn missing_or_unrecorded_names_are_not_published() {
     let mut observed = pins();
     observed.push(ObservedMapPin {
-        name: "injected".into(),
+        name: "injected".parse().expect("map name"),
         id: 7,
     });
     for name in ["absent", "injected"] {
         assert_eq!(
             admit_maps(
                 "app",
-                &[name.into()],
+                &[name.parse().expect("map name")],
                 &observed,
                 Some(&inventory()),
                 Some(&[7, 9])
@@ -74,7 +77,7 @@ fn missing_or_unrecorded_names_are_not_published() {
     assert_eq!(
         admit_maps(
             "app",
-            &["second".into()],
+            &["second".parse().expect("map name")],
             &observed[..1],
             Some(&inventory()),
             Some(&[7, 9])
@@ -90,7 +93,7 @@ fn empty_inventory_does_not_fall_back_to_kernel_membership() {
     assert_eq!(
         admit_maps(
             "app",
-            &["first".into()],
+            &["first".parse().expect("map name")],
             &pins(),
             Some(&BTreeMap::new()),
             Some(&[7])
@@ -103,17 +106,36 @@ fn empty_inventory_does_not_fall_back_to_kernel_membership() {
 
 #[test]
 fn older_artifacts_require_live_kernel_membership() {
-    admit_maps("app", &["first".into()], &pins(), None, Some(&[7])).expect("legacy used map");
+    admit_maps(
+        "app",
+        &["first".parse().expect("map name")],
+        &pins(),
+        None,
+        Some(&[7]),
+    )
+    .expect("legacy used map");
     assert_eq!(
-        admit_maps("app", &["second".into()], &pins(), None, Some(&[7]))
-            .expect_err("unused map without published evidence")
-            .kind(),
+        admit_maps(
+            "app",
+            &["second".parse().expect("map name")],
+            &pins(),
+            None,
+            Some(&[7])
+        )
+        .expect_err("unused map without published evidence")
+        .kind(),
         VolumeErrorKind::NotFound
     );
     assert_eq!(
-        admit_maps("app", &["first".into()], &pins(), None, None)
-            .expect_err("no identity evidence")
-            .kind(),
+        admit_maps(
+            "app",
+            &["first".parse().expect("map name")],
+            &pins(),
+            None,
+            None
+        )
+        .expect_err("no identity evidence")
+        .kind(),
         VolumeErrorKind::Internal
     );
 }

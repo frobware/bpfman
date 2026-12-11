@@ -124,6 +124,24 @@ pub(super) fn migrate_existing(connection: &mut Connection) -> Result<(), Failur
     migrate(connection, &MIGRATIONS)
 }
 
+pub(super) fn require_migration_history(versions: &[i64], current: i64) -> Result<(), Failure> {
+    require_history(versions, current, &MIGRATIONS)
+}
+
+fn require_history(
+    versions: &[i64],
+    current: i64,
+    migrations: &[(i64, &str)],
+) -> Result<(), Failure> {
+    if let Some(&(version, _)) = migrations
+        .iter()
+        .find(|(version, _)| *version < current && !versions.contains(version))
+    {
+        return Err(Failure::MissingMigration { version, current });
+    }
+    Ok(())
+}
+
 fn migrate(connection: &mut Connection, migrations: &[(i64, &str)]) -> Result<(), Failure> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let versions = crate::queries::migration_history(&tx)?;
@@ -135,12 +153,7 @@ fn migrate(connection: &mut Connection, migrations: &[(i64, &str)]) -> Result<()
     if current > crate::SCHEMA_VERSION {
         return Err(Failure::UnsupportedSchema { found: current });
     }
-    if let Some(&(version, _)) = migrations
-        .iter()
-        .find(|(version, _)| *version < current && !versions.contains(version))
-    {
-        return Err(Failure::MissingMigration { version, current });
-    }
+    require_history(&versions, current, migrations)?;
     tx.commit()?;
     crate::queries::enable_wal(connection)?;
 

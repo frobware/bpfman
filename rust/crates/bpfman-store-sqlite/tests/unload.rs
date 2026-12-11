@@ -255,3 +255,23 @@ fn linked_preflight_receipt_requires_links_removed_before_deletion() -> Result {
         Ok(())
     })
 }
+
+#[test]
+fn stored_map_pin_names_are_parsed_on_read() -> Result {
+    use bpfman_store::{OpenStore, ProgramReader};
+
+    scope(|writer, db| {
+        let mut reader = bpfman_store_sqlite::Backend.open(writer)?;
+        db.execute("INSERT INTO shared_map_pins VALUES ('counter',42)", [])?;
+        let names = reader.read_shared_maps()?;
+        let name: bpfman_model::MapPinName = "counter".parse()?;
+        assert_eq!(names[&name], [id()]);
+
+        db.execute("UPDATE shared_map_pins SET map_name = 'nested/counter'", [])?;
+        let error = reader
+            .read_shared_maps()
+            .expect_err("invalid stored map name");
+        assert_eq!(error.kind(), bpfman_store::ErrorKind::InvalidData);
+        Ok(())
+    })
+}

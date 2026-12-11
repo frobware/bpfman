@@ -67,7 +67,7 @@ func New(
 	}
 
 	return &Manager{
-		Observations:     NewObservations(rt, store, kernel, logger),
+		Observations:     newObservations(rt.Layout(), rt.OpenScanner, store, kernel, logger),
 		rt:               rt,
 		store:            store,
 		kernel:           kernel,
@@ -80,18 +80,25 @@ func New(
 
 // Observations provides runtime reads without mutation capabilities.
 type Observations struct {
-	rt     fs.Runtime
-	store  platform.ObservationStore
-	kernel platform.KernelSource
-	logger *slog.Logger
+	layout   fs.Layout
+	openPins func() (*fs.Scanner, error)
+	store    platform.ObservationStore
+	kernel   platform.KernelSource
+	logger   *slog.Logger
 }
 
-// NewObservations creates the read interface used by the CLI and manager.
-func NewObservations(rt fs.Runtime, store platform.ObservationStore, kernel platform.KernelSource, logger *slog.Logger) *Observations {
+// NewObservations creates a read interface without mounting bpffs.
+func NewObservations(layout fs.Layout, store platform.ObservationStore, kernel platform.KernelSource, logger *slog.Logger) *Observations {
+	return newObservations(layout, func() (*fs.Scanner, error) {
+		return fs.OpenMountedScanner(layout.BPFFS())
+	}, store, kernel, logger)
+}
+
+func newObservations(layout fs.Layout, openPins func() (*fs.Scanner, error), store platform.ObservationStore, kernel platform.KernelSource, logger *slog.Logger) *Observations {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Observations{rt: rt, store: store, kernel: kernel, logger: logger.With("component", "manager")}
+	return &Observations{layout: layout, openPins: openPins, store: store, kernel: kernel, logger: logger.With("component", "manager")}
 }
 
 // Layout returns the filesystem layout.

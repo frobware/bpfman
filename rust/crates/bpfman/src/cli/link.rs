@@ -264,23 +264,6 @@ fn metadata(raw: &str) -> Result<(String, String), String> {
 }
 
 impl LinkCommand {
-    pub(crate) fn without_database(self) -> Result<(), crate::error::Error> {
-        match self {
-            Self::Get { id, .. } => Err(anyhow::anyhow!("link {id}: record not found").into()),
-            Self::List(args) => {
-                crate::output::links(
-                    &mut std::io::stdout().lock(),
-                    &[],
-                    &[],
-                    args.output,
-                    args.quiet,
-                )?;
-                Ok(())
-            }
-            _ => unreachable!("only link reads handle an absent database"),
-        }
-    }
-
     pub(crate) fn execute<S>(
         self,
         app: &bpfman_runtime::Bpfman<S, bpfman_kernel_aya::Kernel>,

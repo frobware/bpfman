@@ -2,16 +2,12 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/bpfman/bpfman"
 	"github.com/bpfman/bpfman/cmd/bpfman/cliformat"
 	"github.com/bpfman/bpfman/cmd/internal/runtime"
-	"github.com/bpfman/bpfman/inspect"
-	"github.com/bpfman/bpfman/internal/bpfman/runtimestate"
 	"github.com/bpfman/bpfman/kernel"
-	"github.com/bpfman/bpfman/platform"
 )
 
 // GetCmd is a hidden verb-noun alias path (`bpfman get link <id>`,
@@ -44,9 +40,6 @@ func (c *GetProgramCmd) Run(cli *runtime.CLI, ctx context.Context) error {
 	}
 
 	mgr, cleanup, err := newReadManager(ctx, cli)
-	if errors.Is(err, runtimestate.ErrUninitialized) {
-		return fmt.Errorf("program %d: %w", c.ProgramID, platform.ErrRecordNotFound)
-	}
 	if err != nil {
 		return fmt.Errorf("create manager: %w", err)
 	}
@@ -78,9 +71,6 @@ func (c *GetLinkCmd) Run(cli *runtime.CLI, ctx context.Context) error {
 	}
 
 	mgr, cleanup, err := newReadManager(ctx, cli)
-	if errors.Is(err, runtimestate.ErrUninitialized) {
-		return fmt.Errorf("link %d: %w", c.LinkID, inspect.ErrNotFound)
-	}
 	if err != nil {
 		return fmt.Errorf("create manager: %w", err)
 	}

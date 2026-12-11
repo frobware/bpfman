@@ -213,6 +213,14 @@ type sqliteStore struct {
 // up to date by applying any pending migrations; an out-of-date
 // database is migrated forward in place, never deleted.
 func New(ctx context.Context, dbPath string, logger *slog.Logger, writeLock lock.WriterScope) (platform.Store, error) {
+	store, err := newStore(ctx, dbPath, logger, writeLock, true)
+	if err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
+func newStore(ctx context.Context, dbPath string, logger *slog.Logger, writeLock lock.WriterScope, writable bool) (*sqliteStore, error) {
 	if writeLock == nil {
 		return nil, fmt.Errorf("writer lock required")
 	}
@@ -250,26 +258,9 @@ func New(ctx context.Context, dbPath string, logger *slog.Logger, writeLock lock
 	// the long-tail outlier where a single slow flock holder
 	// in the bpfman daemon pins the writer for longer.
 	busyTimeout, txRetryBackoffs := resolveTuning(logger)
-	for attempt := 0; ; attempt++ {
-		s, err := newFileStoreAttempt(ctx, dbPath, logger, busyTimeout, txRetryBackoffs)
-		if err == nil {
-			if attempt > 0 {
-				logger.InfoContext(ctx, "database opened after retry", "attempts", attempt+1)
-			}
-			return s, nil
-		}
-		if !isBusyError(err) || attempt >= len(txRetryBackoffs) {
-			return nil, err
-		}
-
-		wait := txRetryBackoffs[attempt]
-		logger.WarnContext(ctx, "database open busy, retrying", "attempt", attempt+1, "max_attempts", len(txRetryBackoffs)+1, "backoff_ms", wait.Milliseconds(), "error", err)
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(wait):
-		}
-	}
+	return retryOpen(ctx, logger, txRetryBackoffs, func() (*sqliteStore, error) {
+		return newFileStoreAttempt(ctx, dbPath, logger, busyTimeout, txRetryBackoffs, writable)
+	})
 }
 
 // OpenExistingStore opens an existing SQLite store for read-oriented callers
@@ -303,7 +294,8 @@ func newFileStoreAttempt(
 	logger *slog.Logger,
 	busyTimeout time.Duration,
 	txRetryBackoffs []time.Duration,
-) (platform.Store, error) {
+	writable bool,
+) (*sqliteStore, error) {
 	_, err := os.Lstat(dbPath)
 	fresh := errors.Is(err, os.ErrNotExist)
 	if fresh {
@@ -314,6 +306,10 @@ func newFileStoreAttempt(
 		}
 	} else if err != nil {
 		return nil, fmt.Errorf("inspect database file: %w", err)
+	}
+
+	if fresh && !writable {
+		return openCurrentStore(ctx, dbPath, logger, busyTimeout, txRetryBackoffs, false)
 	}
 
 	db, err := openDatabaseFile(dbPath, writeExisting, busyTimeout)
@@ -331,18 +327,29 @@ func newFileStoreAttempt(
 		}
 	}
 
-	reader, err := openDatabaseFile(dbPath, readExisting, busyTimeout)
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
-	s := &sqliteStore{db: db, conn: db, reader: reader, logger: logger, txRetryBackoffs: txRetryBackoffs}
+	s := &sqliteStore{db: db, conn: db, logger: logger, txRetryBackoffs: txRetryBackoffs}
 	if !fresh {
 		if err := s.migrate(ctx); err != nil {
-			s.Close()
-			return nil, fmt.Errorf("open existing database schema: %w", err)
+			return nil, fmt.Errorf("open existing database schema: %w", errors.Join(err, s.Close()))
 		}
 	}
+
+	if !writable {
+		reader, err := openCurrentStore(ctx, dbPath, logger, busyTimeout, txRetryBackoffs, false)
+		if closeErr := s.Close(); closeErr != nil {
+			if err == nil {
+				err = reader.Close()
+			}
+			return nil, errors.Join(err, closeErr)
+		}
+		return reader, err
+	}
+
+	reader, err := openDatabaseFile(dbPath, readExisting, busyTimeout)
+	if err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
+	s.reader = reader
 
 	if err := s.prepareStatements(ctx); err != nil {
 		s.Close()

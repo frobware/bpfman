@@ -4,6 +4,7 @@ use super::failure::LoadCause;
 use crate::{Kernel, LoadedObject};
 use aya_obj::{Object, ProgramSection, maps::PinningType, programs::XdpAttachType};
 use bpfman_kernel::{Error, ObjectInfo, ObjectLoader};
+use bpfman_model::MapPinName;
 use bpfman_model::ProgramSpec;
 
 use std::collections::BTreeMap;
@@ -11,8 +12,8 @@ use std::collections::BTreeMap;
 pub(super) struct LocalObject {
     pub(super) bytes: Vec<u8>,
     pub(super) license: String,
-    pub(super) maps: Vec<String>,
-    pub(super) shared_maps: Vec<String>,
+    pub(super) maps: Vec<MapPinName>,
+    pub(super) shared_maps: Vec<MapPinName>,
     pub(super) globals: BTreeMap<String, Vec<u8>>,
     initializers: Vec<crate::map_initializers::Entry>,
 }
@@ -37,14 +38,14 @@ impl LocalObject {
                 continue;
             }
 
-            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                return Err(LoadCause::Invalid(format!("invalid map pin name {name:?}")));
-            }
+            let name: MapPinName = name
+                .parse()
+                .map_err(|_| LoadCause::Invalid(format!("invalid map pin name {name:?}")))?;
 
             if matches!(map.pinning(), PinningType::ByName) {
                 shared_maps.push(name.clone());
             }
-            maps.push(name.clone());
+            maps.push(name);
         }
 
         maps.sort();
@@ -68,8 +69,8 @@ impl LocalObject {
     fn load(
         &self,
         spec: &ProgramSpec,
-        sources: &[(String, bpfman_fs::PinSource<'_>)],
-        fresh: &[String],
+        sources: &[(MapPinName, bpfman_fs::PinSource<'_>)],
+        fresh: &[MapPinName],
     ) -> Result<LoadedObject, LoadCause> {
         let object = Object::parse(&self.bytes).map_err(|e| LoadCause::Parse(Box::new(e)))?;
         for name in &self.shared_maps {
@@ -84,16 +85,16 @@ impl LocalObject {
             use bpfman_fs::MapDefinition;
             let map = object
                 .maps
-                .get(name)
+                .get(name.as_str())
                 .ok_or_else(|| LoadCause::Invalid("reused map is absent from ELF".into()))?;
             crate::maps::Definition {
-                name,
+                name: name.as_str(),
                 map,
                 btf: None,
             }
             .validate(*source)
             .map_err(|e| LoadCause::MapReuse {
-                name: name.clone(),
+                name: name.as_str().to_owned(),
                 source: e,
             })?;
             loader.map_pin_path(name.as_str(), source.path());
@@ -338,7 +339,7 @@ impl ObjectLoader for Kernel {
 
 pub(super) fn load(
     bytes: &[u8],
-    maps: &[String],
+    maps: &[MapPinName],
     globals: &BTreeMap<String, Vec<u8>>,
     spec: &ProgramSpec,
 ) -> Result<LoadedObject, Error> {
@@ -347,11 +348,11 @@ pub(super) fn load(
 
 pub(super) fn load_with_maps(
     bytes: &[u8],
-    maps: &[String],
+    maps: &[MapPinName],
     globals: &BTreeMap<String, Vec<u8>>,
     spec: &ProgramSpec,
-    sources: &[(String, bpfman_fs::PinSource<'_>)],
-    fresh: &[String],
+    sources: &[(MapPinName, bpfman_fs::PinSource<'_>)],
+    fresh: &[MapPinName],
 ) -> Result<LoadedObject, Error> {
     let mut object = LocalObject::parse(bytes.to_vec(), spec)?;
     object.maps = maps.to_vec();

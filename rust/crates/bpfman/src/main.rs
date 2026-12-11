@@ -135,25 +135,12 @@ where
     let kernel = bpfman_kernel_aya::Kernel::with_uprobe_target_opener(move |writer, target| {
         launcher.open(writer, target)
     });
-    let store = if command.is_read_only() {
-        let Some(store) = bpfman_runtime::ActiveStore::open_existing(
-            store,
-            &cli.layout,
-            cli.lock_timeout,
-            cancellation,
-        )?
-        else {
-            return command.without_database(&kernel, cancellation);
-        };
-        store
-    } else {
-        bpfman_runtime::ActiveStore::open_with_cancellation(
-            store,
-            &cli.layout,
-            cli.lock_timeout,
-            cancellation,
-        )?
-    };
+    let store = bpfman_runtime::ActiveStore::open_with_cancellation(
+        store,
+        &cli.layout,
+        cli.lock_timeout,
+        cancellation,
+    )?;
     let bpfman = bpfman_runtime::Bpfman::new(store, kernel, cli.lock_timeout);
 
     match command {

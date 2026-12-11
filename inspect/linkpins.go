@@ -2,9 +2,6 @@ package inspect
 
 import (
 	"context"
-	"errors"
-	iofs "io/fs"
-	"path/filepath"
 
 	"github.com/cilium/ebpf/link"
 
@@ -23,12 +20,8 @@ import (
 // {fs}/tcx-{direction}/ for TCX links.
 type linkPinIndex map[kernel.LinkID]string
 
-// scanLinkPins walks scanner.MountPoint() recursively and
-// attempts link.LoadPinnedLink on every file it finds. Each
-// successful load contributes one entry to the index; non-link
-// pins (programs, maps) and stale entries fail to load and are
-// skipped silently. Returns an empty index when the bpf fs
-// mount point does not exist.
+// scanLinkPins attempts to open each pin file as a BPF link. Non-link
+// pins and stale entries are skipped.
 //
 // One pin per link ID is recorded. bpfman pins each link in at
 // most one location, so duplicate keys do not happen in
@@ -36,25 +29,8 @@ type linkPinIndex map[kernel.LinkID]string
 // is deterministic enough for diff purposes.
 func scanLinkPins(ctx context.Context, scanner *fs.Scanner) (linkPinIndex, error) {
 	idx := make(linkPinIndex)
-	root := scanner.MountPoint()
-	err := filepath.WalkDir(root, func(path string, d iofs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			if errors.Is(walkErr, iofs.ErrNotExist) {
-				return nil
-			}
-			// Skip an unreadable entry but keep walking the rest of
-			// the tree -- the snapshot is best-effort.
-			return nil
-		}
-
-		if d.IsDir() {
-			return nil
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-
-		lnk, lerr := link.LoadPinnedLink(path, nil)
+	err := scanner.WalkPinFiles(ctx, func(path, openPath string) error {
+		lnk, lerr := link.LoadPinnedLink(openPath, nil)
 		if lerr != nil {
 			return nil
 		}
@@ -72,9 +48,5 @@ func scanLinkPins(ctx context.Context, scanner *fs.Scanner) (linkPinIndex, error
 
 		return nil
 	})
-	if err != nil && !errors.Is(err, iofs.ErrNotExist) {
-		return idx, err
-	}
-
-	return idx, nil
+	return idx, err
 }

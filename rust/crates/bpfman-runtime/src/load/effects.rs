@@ -3,6 +3,7 @@
 use crate::{LoadCleanup, kernel::LocalObject, load_error::Failure};
 use bpfman_core::EffectFailure;
 use bpfman_fs::RuntimeWriter;
+use bpfman_model::MapPinName;
 use bpfman_model::Symbol;
 use std::{collections::BTreeMap, num::NonZeroU32};
 
@@ -56,7 +57,7 @@ pub(crate) trait LoadEffects: CleanupEffects {
         _writer: &RuntimeWriter<'_>,
         _prepared: &Self::Prepared,
         _input: &Inputs<'_>,
-        _names: &[String],
+        _names: &[MapPinName],
     ) -> MultipleAcquisitions<Self::MapPin, Self::Error> {
         Ok(Vec::new())
     }
@@ -80,7 +81,7 @@ pub(crate) trait LoadEffects: CleanupEffects {
 
     fn program_id(pin: &Self::ProgramPin) -> NonZeroU32;
 
-    fn map_names(kernel: &Self::Kernel) -> &[String];
+    fn map_names(kernel: &Self::Kernel) -> &[MapPinName];
 
     fn create_map_directory(
         &mut self,
@@ -94,7 +95,7 @@ pub(crate) trait LoadEffects: CleanupEffects {
         writer: &RuntimeWriter<'_>,
         kernel: &Self::Kernel,
         directory: &Self::MapDirectory,
-        name: &str,
+        name: &MapPinName,
     ) -> AcquisitionResult<Self::MapPin, Self::Error>;
 
     fn publish(

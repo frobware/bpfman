@@ -6,6 +6,7 @@ use crate::{
     directory::{BENEATH, CONFINED, DIRECTORY, ensure_directory},
     error::{Failure, io},
 };
+use bpfman_model::MapPinName;
 use rustix::fs::{Mode, OFlags, fstatfs, open, openat2};
 use std::{
     os::fd::OwnedFd,
@@ -26,7 +27,7 @@ pub trait MapReopening {
 pub struct VolumeRequest {
     volume: String,
     target: PathBuf,
-    maps: Vec<String>,
+    maps: Vec<MapPinName>,
     readonly: bool,
     group: Option<u32>,
 }
@@ -57,11 +58,11 @@ impl VolumeRequest {
         Self::validate_target(volume, target)?;
         let mut names = Vec::new();
         for name in maps.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            if !element(name) {
-                return Err(Failure::Unsafe("map name must be a single path element").into());
-            }
-            if !names.iter().any(|n| n == name) {
-                names.push(name.to_owned());
+            let name = name
+                .parse::<MapPinName>()
+                .map_err(|_| Failure::Unsafe("invalid map pin name"))?;
+            if !names.contains(&name) {
+                names.push(name);
             }
         }
         if names.is_empty() {
@@ -90,7 +91,7 @@ impl VolumeRequest {
     }
 
     /// Requested map pin names, in first-seen order.
-    pub fn maps(&self) -> &[String] {
+    pub fn maps(&self) -> &[MapPinName] {
         &self.maps
     }
 }
@@ -368,7 +369,11 @@ impl RuntimeWriter<'_> {
             .map_err(|e| io("list published maps", e))?;
         names.retain(|n| n != "maps.debug" && n != "progs.debug");
         names.sort();
-        let mut requested: Vec<_> = request.maps.iter().map(std::ffi::OsString::from).collect();
+        let mut requested: Vec<_> = request
+            .maps
+            .iter()
+            .map(|name| std::ffi::OsString::from(name.as_str()))
+            .collect();
         requested.sort();
         Ok(if readonly == request.readonly && names == requested {
             VolumeState::Matches
@@ -456,7 +461,7 @@ impl RuntimeWriter<'_> {
                 cancelled(cancel)?;
                 let source = openat2(
                     &maps,
-                    name,
+                    name.as_str(),
                     OFlags::PATH | OFlags::CLOEXEC,
                     Mode::empty(),
                     CONFINED,
@@ -466,12 +471,12 @@ impl RuntimeWriter<'_> {
                     .open_map(PinSource(&proc_path(&source)))
                     .map_err(Failure::Kernel)?;
                 cancelled(cancel)?;
-                let path = proc_path(backing.fd()?).join(name);
+                let path = proc_path(backing.fd()?).join(name.as_str());
                 map.pin(PinTarget(&path)).map_err(Failure::Kernel)?;
                 if let Some(group) = request.group {
                     let pin = openat2(
                         backing.fd()?,
-                        name,
+                        name.as_str(),
                         OFlags::PATH | OFlags::CLOEXEC,
                         Mode::empty(),
                         CONFINED,

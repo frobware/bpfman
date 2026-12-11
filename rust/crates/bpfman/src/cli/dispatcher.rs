@@ -95,32 +95,6 @@ impl DispatcherKind {
 }
 
 impl DispatcherCommand {
-    pub(crate) fn without_database(self) -> Result<(), crate::error::Error> {
-        match self {
-            Self::Get {
-                kind,
-                nsid,
-                ifindex,
-                ..
-            } => {
-                let name = match kind {
-                    DispatcherKind::Xdp => "xdp",
-                    DispatcherKind::TcIngress => "tc-ingress",
-                    DispatcherKind::TcEgress => "tc-egress",
-                };
-                Err(
-                    anyhow::anyhow!("dispatcher ({name}, {nsid}, {ifindex}): record not found")
-                        .into(),
-                )
-            }
-            Self::List(args) => {
-                crate::output::dispatchers(&mut std::io::stdout().lock(), &[], &[], args.output)?;
-                Ok(())
-            }
-            _ => unreachable!("only dispatcher reads handle an absent database"),
-        }
-    }
-
     pub(crate) fn execute<S, K>(
         self,
         app: &bpfman_runtime::Bpfman<S, K>,

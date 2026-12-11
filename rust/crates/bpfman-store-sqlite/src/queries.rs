@@ -5,6 +5,7 @@
 //! Cached statements belong to a connection and never outlive its checkout or
 //! transaction. Schema DDL remains in the Go migrations used by `create`.
 
+use bpfman_model::MapPinName;
 use std::num::NonZeroU32;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, named_params};
@@ -309,7 +310,12 @@ pub(super) fn migration_history(tx: &Transaction<'_>) -> rusqlite::Result<Vec<i6
         .execute([])?;
         record_schema_version(tx, 0)?;
     }
-    tx.prepare_cached("SELECT version_id FROM goose_db_version")?
+    recorded_migrations(tx)
+}
+
+pub(super) fn recorded_migrations(connection: &Connection) -> rusqlite::Result<Vec<i64>> {
+    connection
+        .prepare_cached("SELECT version_id FROM goose_db_version")?
         .query_map([], |row| row.get(0))?
         .collect()
 }
@@ -346,6 +352,12 @@ pub(super) fn enable_foreign_keys(connection: &Connection) -> rusqlite::Result<(
         .prepare("PRAGMA foreign_keys = ON")?
         .execute([])?;
     Ok(())
+}
+
+pub(super) fn journal_mode(connection: &Connection) -> rusqlite::Result<String> {
+    connection
+        .prepare_cached("PRAGMA journal_mode")?
+        .query_row([], |row| row.get(0))
 }
 
 pub(super) fn enable_wal(connection: &Connection) -> rusqlite::Result<()> {
@@ -697,13 +709,13 @@ pub(super) fn shared_maps(connection: &Connection) -> rusqlite::Result<Vec<Share
 pub(super) fn insert_shared_maps(
     tx: &Transaction<'_>,
     id: NonZeroU32,
-    names: &[String],
+    names: &[MapPinName],
 ) -> rusqlite::Result<()> {
     let mut statement = tx.prepare_cached(
         "INSERT INTO shared_map_pins (map_name, program_id) VALUES (:name, :program)",
     )?;
     for name in names {
-        statement.execute(named_params! { ":name": name, ":program": id.get() })?;
+        statement.execute(named_params! { ":name": name.as_str(), ":program": id.get() })?;
     }
     Ok(())
 }

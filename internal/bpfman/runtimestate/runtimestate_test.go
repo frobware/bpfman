@@ -21,7 +21,7 @@ import (
 	"github.com/bpfman/bpfman/platform/store/sqlite"
 )
 
-func TestOpenMutableWaitsForRuntimeWriterLock(t *testing.T) {
+func TestOpenStoreWaitsForRuntimeWriterLock(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -44,7 +44,7 @@ func TestOpenMutableWaitsForRuntimeWriterLock(t *testing.T) {
 		return err == nil
 	}, time.Second, time.Millisecond)
 	require.Eventually(t, func() bool {
-		opened, err := OpenMutable(context.Background(), layout, logger, 10*time.Millisecond)
+		opened, err := OpenStore(context.Background(), layout, logger, 10*time.Millisecond)
 		if opened != nil {
 			_ = opened.Close()
 		}
@@ -97,7 +97,7 @@ type schemaWaitLogger struct {
 func (h schemaWaitLogger) Enabled(context.Context, slog.Level) bool { return true }
 
 func (h schemaWaitLogger) Handle(_ context.Context, record slog.Record) error {
-	if record.Message == "waiting to recheck database schema" {
+	if record.Message == "waiting to prepare database" {
 		h.waiting <- struct{}{}
 	}
 	return nil
@@ -121,13 +121,13 @@ func testReadStoreWaitsForUpgrade(t *testing.T, version int) {
 	readerLogger := slog.New(schemaWaitLogger{Handler: slog.DiscardHandler, waiting: waiting})
 	require.NoError(t, lock.Run(ctx, layout.LockPath(), func(writerCtx context.Context, scope lock.WriterScope) error {
 		// An old schema takes the slow path and waits on the held lock.
-		_, err := openStoreForRead(ctx, layout, logger, 10*time.Millisecond)
+		_, err := sqlite.OpenStore(ctx, layout.DBPath(), layout.LockPath(), logger, 10*time.Millisecond)
 		var timeout *lock.TimeoutError
 		require.ErrorAs(t, err, &timeout)
 
 		for range readers {
 			go func() {
-				store, err := openStoreForRead(ctx, layout, readerLogger, 10*time.Second)
+				store, err := sqlite.OpenStore(ctx, layout.DBPath(), layout.LockPath(), readerLogger, 10*time.Second)
 				if err == nil {
 					err = store.ReadSnapshot(ctx, func(reader platform.ObservationReader) error {
 						_, err := reader.List(ctx)
@@ -156,15 +156,16 @@ func testReadStoreWaitsForUpgrade(t *testing.T, version int) {
 	}
 }
 
-func TestReadStoreDoesNotUpgradeWithoutWriter(t *testing.T) {
+func TestOpenStoreUpgradesWithoutAnotherWriter(t *testing.T) {
 	t.Parallel()
-
+	ctx := context.Background()
 	layout, logger := createSchemaFixture(t, 2)
-	for range 2 {
-		store, err := openStoreForRead(context.Background(), layout, logger, time.Second)
-		require.Nil(t, store)
-		require.ErrorIs(t, err, sqlite.ErrSchemaUpgradeRequired)
-	}
+	store, err := sqlite.OpenStore(ctx, layout.DBPath(), layout.LockPath(), logger, time.Second)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+	current, err := sqlite.OpenExistingStore(ctx, layout.DBPath(), logger)
+	require.NoError(t, err)
+	require.NoError(t, current.Close())
 }
 
 func TestReadStoreSchemaPathsWhileWriterLockIsHeld(t *testing.T) {
@@ -177,11 +178,11 @@ func TestReadStoreSchemaPathsWhileWriterLockIsHeld(t *testing.T) {
 			if version == 2 {
 				deadline, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
 				defer cancel()
-				_, err := openStoreForRead(deadline, layout, logger, time.Second)
+				_, err := sqlite.OpenStore(deadline, layout.DBPath(), layout.LockPath(), logger, time.Second)
 				require.ErrorIs(t, err, context.DeadlineExceeded)
 				return nil
 			}
-			store, err := openStoreForRead(ctx, layout, logger, 10*time.Millisecond)
+			store, err := sqlite.OpenStore(ctx, layout.DBPath(), layout.LockPath(), logger, 10*time.Millisecond)
 			if version == 3 {
 				require.NoError(t, err)
 				require.NoError(t, store.Close())
@@ -204,12 +205,26 @@ func TestReadStoreReportsSchemaErrorAfterFailedUpgrade(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 
-	err = lock.Run(ctx, layout.LockPath(), func(ctx context.Context, scope lock.WriterScope) error {
-		_, err := sqlite.New(ctx, layout.DBPath(), logger, scope)
-		return err
-	})
-	require.ErrorContains(t, err, "idx_link_tcx_by_hook_priority already exists")
-	store, err := openStoreForRead(ctx, layout, logger, time.Second)
+	store, err := sqlite.OpenStore(ctx, layout.DBPath(), layout.LockPath(), logger, time.Second)
 	require.Nil(t, store)
-	require.ErrorIs(t, err, sqlite.ErrSchemaUpgradeRequired)
+	require.ErrorContains(t, err, "idx_link_tcx_by_hook_priority already exists")
+	current, openErr := sqlite.OpenExistingStore(ctx, layout.DBPath(), logger)
+	require.Nil(t, current)
+	require.ErrorIs(t, openErr, sqlite.ErrSchemaUpgradeRequired)
+}
+
+func TestOpenStoreRejectsMigrationLedgerGap(t *testing.T) {
+	layout, logger := createSchemaFixture(t, 3)
+	db, err := sql.Open("sqlite3", layout.DBPath())
+	require.NoError(t, err)
+	_, err = db.Exec("DELETE FROM goose_db_version WHERE version_id = 2")
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	store, err := OpenStore(context.Background(), layout, logger, time.Second)
+	if store != nil {
+		defer store.Close()
+	}
+	require.ErrorIs(t, err, sqlite.ErrSchemaVersionMismatch)
+	require.ErrorContains(t, err, "migration 2")
 }

@@ -99,11 +99,33 @@ func (b BPFFS) SharedMapPinDir() string {
 	return filepath.Join(b.mountPoint(), "shared")
 }
 
+// MapPinName is a parsed BPF map name safe to use as one pin path component.
+type MapPinName struct {
+	value string
+}
+
+// ParseMapPinName accepts names made of ASCII letters, digits, and underscores.
+func ParseMapPinName(value string) (MapPinName, error) {
+	if value == "" || strings.ContainsFunc(value, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_')
+	}) {
+		return MapPinName{}, fmt.Errorf("invalid map pin name %q", value)
+	}
+	return MapPinName{value: value}, nil
+}
+
+func (name MapPinName) component() string {
+	if name.value == "" {
+		panic("fs: zero MapPinName used; obtain via ParseMapPinName")
+	}
+	return name.value
+}
+
 // SharedMapPin returns the pin path for a shared PinByName map.
 // Format: {base}/fs/shared/{map_name}
-func (b BPFFS) SharedMapPin(mapName string) bpfman.MapPinPath {
+func (b BPFFS) SharedMapPin(mapName MapPinName) bpfman.MapPinPath {
 	b.mustValid()
-	return bpfman.MapPinPath(filepath.Join(b.mountPoint(), "shared", mapName))
+	return bpfman.MapPinPath(filepath.Join(b.mountPoint(), "shared", mapName.component()))
 }
 
 // EnsureSharedMapPinDir creates the shared map pin directory if it
@@ -143,9 +165,9 @@ func (b BPFFS) LinkPinPath(linkID bpfman.LinkID) bpfman.LinkPath {
 
 // MapPinPath returns the pin path for a specific map.
 // Format: {base}/fs/maps/{program_id}/{map_name}
-func (b BPFFS) MapPinPath(programID kernel.ProgramID, mapName string) bpfman.MapPinPath {
+func (b BPFFS) MapPinPath(programID kernel.ProgramID, mapName MapPinName) bpfman.MapPinPath {
 	b.mustValid()
-	return bpfman.MapPinPath(filepath.Join(b.mapsDir(), strconv.FormatUint(uint64(programID), 10), mapName))
+	return bpfman.MapPinPath(filepath.Join(b.mapsDir(), strconv.FormatUint(uint64(programID), 10), mapName.component()))
 }
 
 // Scanner returns a new Scanner for reading bpfman's bpffs layout.

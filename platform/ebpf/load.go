@@ -55,6 +55,21 @@ func (k *kernelAdapter) HasPinByName(spec bpfman.LoadSpec) (bool, error) {
 	return false, nil
 }
 
+func parseMapPinNames(maps map[string]*ebpf.MapSpec) (map[string]fs.MapPinName, error) {
+	names := make(map[string]fs.MapPinName, len(maps))
+	for name := range maps {
+		if kernel.IsInternalMapName(name) {
+			continue
+		}
+		pin, err := fs.ParseMapPinName(name)
+		if err != nil {
+			return nil, err
+		}
+		names[name] = pin
+	}
+	return names, nil
+}
+
 // Load loads a BPF program into the kernel and pins it using program
 // ID-based paths.
 //
@@ -79,9 +94,13 @@ func (k *kernelAdapter) Load(ctx context.Context, spec bpfman.LoadSpec, bpffs fs
 	// Record which maps declare PinByName before clearing the flag.
 	// These maps will be shared across programs via a shared pin
 	// directory, matching aya's LIBBPF_PIN_BY_NAME behaviour.
+	pinNames, err := parseMapPinNames(collSpec.Maps)
+	if err != nil {
+		return bpfman.LoadOutput{}, err
+	}
 	pinByNameMaps := make(map[string]bool)
-	for name, mapSpec := range collSpec.Maps {
-		if mapSpec.Pinning == ebpf.PinByName && !kernel.IsInternalMapName(name) {
+	for name := range pinNames {
+		if collSpec.Maps[name].Pinning == ebpf.PinByName {
 			pinByNameMaps[name] = true
 		}
 	}
@@ -191,12 +210,8 @@ func (k *kernelAdapter) Load(ctx context.Context, spec bpfman.LoadSpec, bpffs fs
 
 		// Load pinned maps from owner's directory.
 		// We iterate over collSpec.Maps to get the exact ELF map names.
-		for name := range collSpec.Maps {
-			// Skip internal maps (same filtering as pinning below)
-			if kernel.IsInternalMapName(name) {
-				continue
-			}
-			mapPath := bpffs.MapPinPath(mapOwnerID, name)
+		for name, pinName := range pinNames {
+			mapPath := bpffs.MapPinPath(mapOwnerID, pinName)
 			m, err := ebpf.LoadPinnedMap(mapPath.String(), nil)
 			if err != nil {
 				// Clean up any maps we've already loaded
@@ -236,7 +251,7 @@ func (k *kernelAdapter) Load(ctx context.Context, spec bpfman.LoadSpec, bpffs fs
 		}
 		shareErr := func() error {
 			for name := range pinByNameMaps {
-				sharedPath := bpffs.SharedMapPin(name)
+				sharedPath := bpffs.SharedMapPin(pinNames[name])
 				if m, lerr := ebpf.LoadPinnedMap(sharedPath.String(), nil); lerr == nil {
 					mapReplacements[name] = m
 					k.logger.Debug("shared PinByName map: using existing pin", "name", name, "path", sharedPath)
@@ -369,10 +384,11 @@ func (k *kernelAdapter) Load(ctx context.Context, spec bpfman.LoadSpec, bpffs fs
 		// cloned first, since Clone() produces an unpinned
 		// duplicate that can be pinned to a second path.
 		for name, m := range coll.Maps {
-			if kernel.IsInternalMapName(name) {
+			pinName, ok := pinNames[name]
+			if !ok {
 				continue
 			}
-			mapPinPath := bpffs.MapPinPath(programID, name)
+			mapPinPath := bpffs.MapPinPath(programID, pinName)
 			if m.IsPinned() {
 				clone, cloneErr := m.Clone()
 				if cloneErr != nil {

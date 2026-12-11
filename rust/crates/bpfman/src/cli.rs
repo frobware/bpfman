@@ -116,46 +116,6 @@ pub(super) enum PreparedCommand {
     Dispatcher(dispatcher::DispatcherCommand),
 }
 
-impl PreparedCommand {
-    pub(super) fn is_read_only(&self) -> bool {
-        use {dispatcher::DispatcherCommand as Dispatcher, link::LinkCommand as Link};
-        matches!(
-            self,
-            Self::Get { .. }
-                | Self::List(_)
-                | Self::Dispatcher(Dispatcher::Get { .. } | Dispatcher::List(_))
-                | Self::Link(Link::Get { .. } | Link::List(_), _)
-        )
-    }
-
-    pub(super) fn without_database(
-        self,
-        kernel: &impl bpfman_kernel::ProgramInventory,
-        cancellation: &bpfman_runtime::Cancellation,
-    ) -> Result<(), crate::error::Error> {
-        match self {
-            Self::Get { id, .. } => Err(anyhow::anyhow!("program {id}: record not found").into()),
-            Self::List(args) => {
-                let entries = if args.all && args.attachment().is_none() {
-                    bpfman_runtime::list_unmanaged_programs(kernel, &args.filter(), cancellation)?
-                } else {
-                    Vec::new()
-                };
-                crate::output::all_entries(
-                    &mut std::io::stdout().lock(),
-                    &entries,
-                    args.output,
-                    args.quiet,
-                )?;
-                Ok(())
-            }
-            Self::Link(command, _) => command.without_database(),
-            Self::Dispatcher(command) => command.without_database(),
-            _ => unreachable!("only read commands handle an absent database"),
-        }
-    }
-}
-
 impl Command {
     pub(super) fn prepare(
         self,

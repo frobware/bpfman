@@ -3,6 +3,7 @@
 use crate::{Backend, Store};
 use bpfman_core::{EffectFailure, StoreObservation, StoreOpenPlan, plan_store_open};
 use bpfman_fs::{RuntimeDirectory, RuntimeWriter};
+use bpfman_model::MapPinName;
 use bpfman_model::{StoredProgram, StoredProgramSummary};
 use bpfman_store::{
     CommitLoad, Error, LoadRecord, OpenStore, ProgramReader, UnloadObservation, UnloadStore,
@@ -14,12 +15,7 @@ impl OpenStore for Backend {
 
     #[tracing::instrument(name = "store.open_reader", level = "debug", skip_all, err)]
     fn open_reader(&self, runtime: &RuntimeDirectory) -> Result<Option<Store>, Error> {
-        let store = Store::inspect(&runtime.layout().database_path())?;
-        if let Some(store) = &store {
-            crate::open::require_supported(store.schema_version()).map_err(crate::Error::from)?;
-        }
-
-        Ok(store)
+        Store::inspect_ready(&runtime.layout().database_path()).map_err(Into::into)
     }
 
     #[tracing::instrument(name = "store.open_or_create", level = "debug", skip_all, err)]
@@ -80,14 +76,13 @@ impl ProgramReader for Store {
 
     fn read_shared_maps(
         &mut self,
-    ) -> Result<std::collections::BTreeMap<String, Vec<NonZeroU32>>, Error> {
+    ) -> Result<std::collections::BTreeMap<MapPinName, Vec<NonZeroU32>>, Error> {
         self.reader
             .read(|connection| {
                 let tx = connection.transaction()?;
                 crate::open::require_supported(crate::open::schema_version(&tx)?)?;
-                let mut maps = std::collections::BTreeMap::<String, Vec<NonZeroU32>>::new();
+                let mut maps = std::collections::BTreeMap::<MapPinName, Vec<NonZeroU32>>::new();
                 for row in crate::queries::shared_maps(&tx)? {
-                    let name = row.name;
                     let raw = row.program;
                     let id = u32::try_from(raw).ok().and_then(NonZeroU32::new).ok_or(
                         crate::error::Failure::InvalidRecord {
@@ -95,14 +90,13 @@ impl ProgramReader for Store {
                             reason: "invalid shared-map user".into(),
                         },
                     )?;
-                    if name.is_empty()
-                        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                    {
-                        return Err(crate::error::Failure::InvalidRecord {
-                            id: raw,
-                            reason: "invalid shared map name".into(),
-                        });
-                    }
+                    let name =
+                        row.name
+                            .parse()
+                            .map_err(|_| crate::error::Failure::InvalidRecord {
+                                id: raw,
+                                reason: "invalid shared map name".into(),
+                            })?;
                     maps.entry(name).or_default().push(id);
                 }
                 Ok(maps)

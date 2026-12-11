@@ -26,9 +26,10 @@ impl Error {
     pub fn kind(&self) -> ErrorKind {
         match self.cause {
             Failure::Unsupported(_) | Failure::UnsupportedLink => ErrorKind::Unsupported,
-            Failure::Sqlite(_) | Failure::Runtime(_) | Failure::Filesystem { .. } => {
-                ErrorKind::Unavailable
-            }
+            Failure::WalRequired
+            | Failure::Sqlite(_)
+            | Failure::Runtime(_)
+            | Failure::Filesystem { .. } => ErrorKind::Unavailable,
             Failure::SchemaVersion(_)
             | Failure::UnsupportedSchema { .. }
             | Failure::MissingMigration { .. }
@@ -59,6 +60,8 @@ pub(super) enum Failure {
     InvalidLink(&'static str),
     #[error("invalid link metadata")]
     LinkMetadata(#[source] serde_json::Error),
+    #[error("SQLite store requires WAL setup")]
+    WalRequired,
     #[error("SQLite operation failed")]
     Sqlite(#[from] rusqlite::Error),
     #[error("access database at {}", path.display())]
@@ -85,6 +88,19 @@ pub(super) enum Failure {
 impl From<Error> for bpfman_store::Error {
     fn from(error: Error) -> Self {
         use bpfman_store::ErrorKind as Kind;
+        if let Failure::Sqlite(rusqlite::Error::SqliteFailure(cause, _))
+        | Failure::SchemaVersion(rusqlite::Error::SqliteFailure(cause, _)) = &error.cause
+        {
+            if cause.code == rusqlite::ErrorCode::DatabaseBusy {
+                return Self::new(Kind::Contended, error.cause);
+            }
+            if cause.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK {
+                return Self::new(Kind::SetupRequired, error.cause);
+            }
+        }
+        if matches!(&error.cause, Failure::WalRequired) {
+            return Self::new(Kind::SetupRequired, error.cause);
+        }
         let kind = match error.kind() {
             ErrorKind::Unavailable => Kind::Unavailable,
             ErrorKind::IncompatibleSchema => match error.cause {

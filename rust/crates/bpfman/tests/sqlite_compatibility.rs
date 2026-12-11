@@ -10,6 +10,10 @@ mod support;
 fn lists_seeded_go_state_with_typed_filters() -> Result<(), Box<dyn std::error::Error>> {
     let db = support::database()?;
     support::seed(&db)?;
+    let mode: String = db
+        .connection
+        .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    assert_eq!(mode, "wal");
     let before = std::fs::read(&db.path)?;
 
     for (options, expected) in [
@@ -319,6 +323,10 @@ fn missing_and_unobservable_gets_fail_without_fabricating_kernel_observations()
 -> Result<(), Box<dyn std::error::Error>> {
     let db = support::database()?;
     support::seed(&db)?;
+    let mode: String = db
+        .connection
+        .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    assert_eq!(mode, "wal");
     let before = std::fs::read(&db.path)?;
 
     for (id, diagnostic) in [("99", "does not exist"), ("42", "kernel")] {

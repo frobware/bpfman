@@ -2,13 +2,14 @@
 use crate::MapPinning;
 use crate::{
     Error, MapPin, PinSource, PinTarget, PreparedLoad, RuntimeWriter,
-    artifacts::{entry, identity, proc_path, validate_map_name},
+    artifacts::{entry, identity, proc_path},
     directory::{CONFINED, DIRECTORY, ensure_directory},
     error::{Failure, io},
     observe::observe,
     removal::open_owned,
 };
 use bpfman_core::EffectFailure;
+use bpfman_model::MapPinName;
 use rustix::fs::{Mode, openat2};
 use std::{num::NonZeroU32, os::fd::OwnedFd, path::PathBuf};
 
@@ -28,7 +29,7 @@ impl PreparedLoad {
     pub fn prepare_shared_map(
         &self,
         writer: &RuntimeWriter<'_>,
-        name: &str,
+        name: &MapPinName,
         definition: &impl MapDefinition,
     ) -> Result<Option<MapPin>, EffectFailure<Option<MapPin>, Error>> {
         let fail = |cause| EffectFailure {
@@ -36,9 +37,10 @@ impl PreparedLoad {
             remaining: None,
         };
         self.check(writer).map_err(fail)?;
-        validate_map_name(name).map_err(fail)?;
         let shared = ensure_directory(&self.bpffs, "shared", CONFINED).map_err(fail)?;
-        if let Some(receipt) = observe(writer, &shared, "fs/shared", name, false).map_err(fail)? {
+        if let Some(receipt) =
+            observe(writer, &shared, "fs/shared", name.as_str(), false).map_err(fail)?
+        {
             let fd = open_owned(&receipt).map_err(fail)?;
             definition
                 .validate(PinSource(&proc_path(&fd)))
@@ -49,8 +51,15 @@ impl PreparedLoad {
         let map = definition
             .create()
             .map_err(|e| fail(Failure::Kernel(e).into()))?;
-        let owned = entry(writer, &shared, "fs/shared".into(), name.into(), false).map_err(fail)?;
-        map.pin(PinTarget(&proc_path(&shared).join(name)))
+        let owned = entry(
+            writer,
+            &shared,
+            "fs/shared".into(),
+            name.as_str().into(),
+            false,
+        )
+        .map_err(fail)?;
+        map.pin(PinTarget(&proc_path(&shared).join(name.as_str())))
             .map_err(|e| fail(Failure::Kernel(e).into()))?;
         let mut pin = MapPin {
             entry: Box::new(owned),
@@ -72,7 +81,7 @@ impl RuntimeWriter<'_> {
         &self,
         kernel: &impl crate::ProgramInspection,
         set: NonZeroU32,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<Vec<MapPinName>, Error> {
         let maps = self.directory().read_map_pins(kernel, set)?;
         let Some(bpffs) =
             crate::observe::optional_dir(&self.runtime.root, "fs", crate::directory::BENEATH)?
@@ -84,7 +93,7 @@ impl RuntimeWriter<'_> {
         };
         let mut names = Vec::new();
         for map in maps {
-            if let Some(receipt) = observe(self, &shared, "fs/shared", &map.name, false)? {
+            if let Some(receipt) = observe(self, &shared, "fs/shared", map.name.as_str(), false)? {
                 let pin = open_owned(&receipt)?;
                 let id = kernel
                     .map_at(PinSource(&proc_path(&pin)))
@@ -103,19 +112,18 @@ impl RuntimeWriter<'_> {
     pub fn with_load_maps<T>(
         &self,
         owner: Option<NonZeroU32>,
-        maps: &[String],
-        shared: &[String],
+        maps: &[MapPinName],
+        shared: &[MapPinName],
         new_shared: &[MapPin],
-        action: impl FnOnce(&[(String, PinSource<'_>)], &[String]) -> crate::KernelResult<T>,
+        action: impl FnOnce(&[(MapPinName, PinSource<'_>)], &[MapPinName]) -> crate::KernelResult<T>,
     ) -> Result<T, Error> {
         let bpffs = self.prepare_load()?;
-        let mut sources = Vec::<(String, OwnedFd, PathBuf)>::new();
+        let mut sources = Vec::<(MapPinName, OwnedFd, PathBuf)>::new();
         let mut fresh = Vec::new();
         for name in maps {
             if owner.is_none() && !shared.contains(name) {
                 continue;
             }
-            validate_map_name(name)?;
             let (parent, parent_path) = match owner {
                 Some(id) => (
                     openat2(
@@ -134,13 +142,13 @@ impl RuntimeWriter<'_> {
                     "fs/shared".into(),
                 ),
             };
-            let receipt = observe(self, &parent, &parent_path, name, false)?
+            let receipt = observe(self, &parent, &parent_path, name.as_str(), false)?
                 .ok_or(Failure::Unsafe("required shared map pin is missing"))?;
             let fd = open_owned(&receipt)?;
             if owner.is_none() {
                 for pin in new_shared
                     .iter()
-                    .filter(|pin| pin.shared_name() == Some(name))
+                    .filter(|pin| pin.shared_name() == Some(name.as_str()))
                 {
                     pin.validate(self)?;
                     if Some(identity(&fd)?) != pin.entry.identity {

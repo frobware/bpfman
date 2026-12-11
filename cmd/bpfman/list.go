@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -12,10 +11,8 @@ import (
 	"github.com/bpfman/bpfman/cmd/bpfman/cliformat"
 	"github.com/bpfman/bpfman/cmd/internal/args"
 	"github.com/bpfman/bpfman/cmd/internal/runtime"
-	"github.com/bpfman/bpfman/internal/bpfman/runtimestate"
 	"github.com/bpfman/bpfman/kernel"
 	"github.com/bpfman/bpfman/manager"
-	"github.com/bpfman/bpfman/platform/ebpf"
 )
 
 // ListProgramsCmd lists BPF programs; --all also includes unmanaged kernel programs.
@@ -152,14 +149,12 @@ func (c *ListProgramsCmd) Run(cli *runtime.CLI, ctx context.Context) error {
 		return err
 	}
 
-	var result bpfman.ProgramListResult
 	mgr, cleanup, err := newReadManager(ctx, cli)
-	if errors.Is(err, runtimestate.ErrUninitialized) {
-		result, err = manager.ListUnmanagedProgramEntries(ctx, ebpf.New(ebpf.WithLogger(cli.Logger())), opts...)
-	} else if err == nil {
-		defer cleanup()
-		result, err = mgr.ListProgramEntries(ctx, opts...)
+	if err != nil {
+		return err
 	}
+	defer cleanup()
+	result, err := mgr.ListProgramEntries(ctx, opts...)
 	if err != nil {
 		return err
 	}
@@ -257,12 +252,6 @@ func (c *ListLinksCmd) Run(cli *runtime.CLI, ctx context.Context) error {
 	}
 
 	mgr, cleanup, err := newReadManager(ctx, cli)
-	if errors.Is(err, runtimestate.ErrUninitialized) {
-		if c.Quiet || !format.IsStructured() {
-			return nil
-		}
-		return cliformat.RenderLinkList(cli.Out, cliformat.LinkListView{}, format)
-	}
 	if err != nil {
 		return err
 	}

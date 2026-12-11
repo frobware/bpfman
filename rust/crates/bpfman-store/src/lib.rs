@@ -2,6 +2,7 @@
 //! Backends own compatibility checks, atomic publication, and opaque teardown evidence.
 //! No connections, transaction callbacks, schema versions, or serialized data escape.
 
+use bpfman_model::MapPinName;
 mod dispatcher;
 pub use dispatcher::DispatcherStore;
 
@@ -37,7 +38,8 @@ pub trait OpenStore {
 
     /// Open existing state without acquiring the runtime writer lock or creating
     /// application state. Only absence returns None. An older schema reports
-    /// `ErrorKind::UpgradeRequired` for callers that can wait for the writer.
+    /// `ErrorKind::UpgradeRequired` and unfinished backend setup reports
+    /// `ErrorKind::SetupRequired` for callers that can acquire writer authority.
     /// Independent readers may run concurrently with the single writer.
     fn open_reader(&self, runtime: &RuntimeDirectory) -> Result<Option<Self::Reader>, Error>;
 
@@ -57,7 +59,7 @@ pub trait ProgramReader {
     fn read_map_sets(&mut self) -> Result<Vec<NonZeroU32>, Error>;
 
     /// Durable PinByName users, observed in one snapshot.
-    fn read_shared_maps(&mut self) -> Result<BTreeMap<String, Vec<NonZeroU32>>, Error>;
+    fn read_shared_maps(&mut self) -> Result<BTreeMap<MapPinName, Vec<NonZeroU32>>, Error>;
 
     /// Validate current store compatibility without retaining a snapshot.
     /// Mutation preflight uses this when reusing an already-opened handle.
@@ -136,7 +138,7 @@ pub struct LoadRecord<'a> {
     /// Existing map set to join; absence creates a private map set.
     pub map_owner: Option<NonZeroU32>,
     /// PinByName maps referenced by this load, for durable lifetime coordination.
-    pub shared_maps: &'a [String],
+    pub shared_maps: &'a [MapPinName],
     /// Kernel-assigned identity.
     pub id: NonZeroU32,
     /// Validated ELF selection.

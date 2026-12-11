@@ -2,6 +2,7 @@
 use bpfman_core::EffectFailure;
 use bpfman_fs::{RuntimeDirectory, RuntimeIdentity, RuntimeWriter};
 use bpfman_kernel::*;
+use bpfman_model::MapPinName;
 use bpfman_model::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -124,7 +125,7 @@ pub(super) struct Loaded {
     root: RuntimeIdentity,
     state: Arc<Mutex<State>>,
     id: NonZeroU32,
-    maps: Vec<String>,
+    maps: Vec<MapPinName>,
 }
 
 pub(super) struct Live {
@@ -490,7 +491,7 @@ impl FakeKernel {
         })
     }
 
-    fn new_program(&self, name: &str, kind: &str, maps: &[String]) -> Loaded {
+    fn new_program(&self, name: &str, kind: &str, maps: &[MapPinName]) -> Loaded {
         self.new_program_with_maps(name, kind, maps, &BTreeMap::new())
     }
 
@@ -498,17 +499,20 @@ impl FakeKernel {
         &self,
         name: &str,
         kind: &str,
-        maps: &[String],
+        maps: &[MapPinName],
         reused: &BTreeMap<String, u32>,
     ) -> Loaded {
         let mut s = self.state.lock().expect("state");
         let id = s.id();
         let mut ids = Vec::new();
         for name in maps {
-            let map = reused.get(name).copied().unwrap_or_else(|| s.id().get());
+            let map = reused
+                .get(name.as_str())
+                .copied()
+                .unwrap_or_else(|| s.id().get());
             s.maps.entry(map).or_insert(KernelMap {
                 id: map,
-                name: name.clone(),
+                name: name.as_str().to_owned(),
                 kind: "array".into(),
                 key_size: 4,
                 value_size: 8,
@@ -519,7 +523,7 @@ impl FakeKernel {
                 memlock: None,
                 frozen: false,
             });
-            s.map_names.insert((id, name.clone()), map);
+            s.map_names.insert((id, name.as_str().to_owned()), map);
             ids.push(map);
         }
         s.programs.insert(
@@ -583,14 +587,20 @@ impl ObjectLoader for FakeKernel {
         Ok(ObjectInfo {
             license: "GPL".into(),
             maps: if bytes == b"fake shared pair" {
-                vec!["counter".into(), "second".into()]
+                vec![
+                    "counter".parse().expect("map name"),
+                    "second".parse().expect("map name"),
+                ]
             } else {
-                vec!["counter".into()]
+                vec!["counter".parse().expect("map name")]
             },
             shared_maps: if bytes == b"fake shared pair" {
-                vec!["counter".into(), "second".into()]
+                vec![
+                    "counter".parse().expect("map name"),
+                    "second".parse().expect("map name"),
+                ]
             } else if bytes == b"fake shared object" {
-                vec!["counter".into()]
+                vec!["counter".parse().expect("map name")]
             } else {
                 Vec::new()
             },
@@ -620,7 +630,7 @@ impl ProgramLoad for FakeKernel {
         &self,
         w: &RuntimeWriter<'_>,
         _bytes: &[u8],
-        maps: &[String],
+        maps: &[MapPinName],
         _globals: &BTreeMap<String, Vec<u8>>,
         spec: &ProgramSpec,
     ) -> Result<Loaded, Error> {
@@ -645,7 +655,7 @@ impl ProgramLoad for FakeKernel {
         w: &RuntimeWriter<'_>,
         _prepared: &RuntimeIdentity,
         _bytes: &[u8],
-        shared: &[String],
+        shared: &[MapPinName],
         owner: Option<NonZeroU32>,
     ) -> Result<Vec<Receipt>, EffectFailure<Vec<Receipt>, Error>> {
         if shared.is_empty() || owner.is_some() {
@@ -664,7 +674,7 @@ impl ProgramLoad for FakeKernel {
                 .lock()
                 .expect("state")
                 .shared_names
-                .contains_key(name)
+                .contains_key(name.as_str())
             {
                 continue;
             }
@@ -675,7 +685,7 @@ impl ProgramLoad for FakeKernel {
                     id,
                     KernelMap {
                         id,
-                        name: name.clone(),
+                        name: name.as_str().to_owned(),
                         kind: "array".into(),
                         key_size: 4,
                         value_size: 8,
@@ -687,7 +697,7 @@ impl ProgramLoad for FakeKernel {
                         frozen: false,
                     },
                 );
-                s.shared_names.insert(name.clone(), id);
+                s.shared_names.insert(name.as_str().to_owned(), id);
                 id
             };
             match self.acquire(w, Point::PinSharedMap, Resource::SharedMap(map)) {
@@ -710,11 +720,11 @@ impl ProgramLoad for FakeKernel {
         &self,
         w: &RuntimeWriter<'_>,
         bytes: &[u8],
-        maps: &[String],
+        maps: &[MapPinName],
         globals: &BTreeMap<String, Vec<u8>>,
         spec: &ProgramSpec,
         owner: Option<NonZeroU32>,
-        shared: &[String],
+        shared: &[MapPinName],
         _new_shared: &[Self::MapPin],
     ) -> Result<Loaded, Error> {
         if owner.is_none() && shared.is_empty() {
@@ -728,12 +738,12 @@ impl ProgramLoad for FakeKernel {
                 .filter(|name| owner.is_some() || shared.contains(name))
                 .map(|name| {
                     let id = match owner {
-                        Some(owner) => s.map_names.get(&(owner, name.clone())),
-                        None => s.shared_names.get(name),
+                        Some(owner) => s.map_names.get(&(owner, name.as_str().to_owned())),
+                        None => s.shared_names.get(name.as_str()),
                     }
                     .copied()
                     .ok_or_else(|| error(ErrorKind::Missing, "missing reused map"))?;
-                    Ok((name.clone(), id))
+                    Ok((name.as_str().to_owned(), id))
                 })
                 .collect::<Result<BTreeMap<_, _>, Error>>()?
         };
@@ -755,17 +765,17 @@ impl ProgramLoad for FakeKernel {
         &self,
         w: &RuntimeWriter<'_>,
         set: NonZeroU32,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<Vec<MapPinName>, Error> {
         self.writer(w)?;
         let s = self.state.lock().expect("state");
         Ok(s.shared_names
             .iter()
             .filter(|(name, id)| s.map_names.get(&(set, (*name).clone())) == Some(*id))
-            .map(|(name, _)| name.clone())
+            .map(|(name, _)| name.parse().expect("map name"))
             .collect())
     }
 
-    fn map_names(l: &Loaded) -> &[String] {
+    fn map_names(l: &Loaded) -> &[MapPinName] {
         &l.maps
     }
 
@@ -803,7 +813,7 @@ impl ProgramLoad for FakeKernel {
         w: &RuntimeWriter<'_>,
         l: &Loaded,
         d: &Receipt,
-        name: &str,
+        name: &MapPinName,
     ) -> Acquisition<Receipt> {
         self.loaded(w, l)
             .and_then(|()| self.validate(w, d))
@@ -812,7 +822,7 @@ impl ProgramLoad for FakeKernel {
                 remaining: None,
             })?;
         assert_eq!(d.resource, Resource::Directory(l.id));
-        let id = self.state.lock().expect("state").map_names[&(l.id, name.into())];
+        let id = self.state.lock().expect("state").map_names[&(l.id, name.as_str().into())];
         self.acquire(w, Point::PinMap, Resource::Map(l.id, id))
     }
 }
@@ -841,7 +851,7 @@ impl ProgramResources for FakeKernel {
         id: NonZeroU32,
         set: NonZeroU32,
         remove_maps: bool,
-        shared: &[String],
+        shared: &[MapPinName],
     ) -> Result<UnloadArtifacts<Self>, Error> {
         self.writer(w)?;
         self.enter(Point::ObserveUnload)?;
@@ -855,7 +865,7 @@ impl ProgramResources for FakeKernel {
                     .collect::<Vec<_>>(),
                 shared
                     .iter()
-                    .filter_map(|name| s.shared_names.get(name).copied())
+                    .filter_map(|name| s.shared_names.get(name.as_str()).copied())
                     .collect::<Vec<_>>(),
             )
         };
@@ -1127,7 +1137,7 @@ impl ProgramObservations for FakeKernel {
             .iter()
             .filter(|((p, _), m)| *p == id && s.resources.contains_key(&Resource::Map(id, **m)))
             .map(|((_, name), id)| bpfman_fs::ObservedMapPin {
-                name: name.clone(),
+                name: name.parse().expect("map name"),
                 id: *id,
             })
             .collect())

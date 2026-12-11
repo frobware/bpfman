@@ -71,11 +71,11 @@ fn load_and_get_keep_distinct_stats_and_pin_observations() {
         // Two pin names share a truncated prefix; correlation must use identity.
         let pins = vec![
             bpfman_fs::ObservedMapPin {
-                name: "tracepoint_stats_wrong".into(),
+                name: "tracepoint_stats_wrong".parse().expect("map name"),
                 id: 99,
             },
             bpfman_fs::ObservedMapPin {
-                name: "tracepoint_stats_map".into(),
+                name: "tracepoint_stats_map".parse().expect("map name"),
                 id: 100,
             },
         ];

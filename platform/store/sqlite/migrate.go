@@ -127,6 +127,40 @@ func (s *sqliteStore) checkSchemaVersion(ctx context.Context) error {
 	return nil
 }
 
+func (s *sqliteStore) checkMigrationHistory(ctx context.Context) error {
+	provider, err := s.migrationProvider()
+	if err != nil {
+		return err
+	}
+	stmt, err := s.prepareStatement(ctx, sqlReadMigrationHistory)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	rows, err := stmt.QueryContext(ctx)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	versions := make(map[int64]bool)
+	for rows.Next() {
+		var version int64
+		if err := rows.Scan(&version); err != nil {
+			return err
+		}
+		versions[version] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, source := range provider.ListSources() {
+		if !versions[source.Version] {
+			return fmt.Errorf("%w: migration %d is missing from the ledger", ErrSchemaVersionMismatch, source.Version)
+		}
+	}
+	return nil
+}
+
 func (s *sqliteStore) schemaReadError(ctx context.Context, target int64, err error) error {
 	var sqliteErr sqlite3.Error
 	if errors.As(err, &sqliteErr) && sqliteErr.Code == sqlite3.ErrError {

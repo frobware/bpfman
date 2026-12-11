@@ -96,7 +96,7 @@ func Run(ctx context.Context, cfg RunConfig) error {
 	// This must happen at the server level since op_id is generated here.
 	logger = manager.WithOpIDHandler(logger)
 
-	opened, err := runtimestate.OpenMutable(ctx, layout, logger, DefaultWriterLockTimeout)
+	opened, err := runtimestate.OpenRuntime(ctx, layout, logger, DefaultWriterLockTimeout)
 	if err != nil {
 		return fmt.Errorf("open runtime: %w", err)
 	}

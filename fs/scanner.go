@@ -2,12 +2,16 @@ package fs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/bpfman/bpfman/kernel"
 )
@@ -17,6 +21,8 @@ import (
 // for filesystem facts.
 type Scanner struct {
 	b           BPFFS
+	confined    bool
+	root        *os.File
 	onMalformed func(path string, err error)
 }
 
@@ -24,6 +30,104 @@ type Scanner struct {
 func NewScanner(b BPFFS) *Scanner {
 	b.mustValid()
 	return &Scanner{b: b}
+}
+
+// OpenMountedScanner adopts the configured bpffs directory for one observation.
+// A missing or unmounted pin root yields an empty view without mounting anything.
+func OpenMountedScanner(b BPFFS) (*Scanner, error) {
+	b.mustValid()
+	scanner := &Scanner{b: b, confined: true}
+	root, err := openPinRoot(b.MountPoint())
+	if err != nil {
+		return nil, err
+	}
+	scanner.root = root
+	return scanner, nil
+}
+
+// Close releases an adopted pin root.
+func (s *Scanner) Close() error {
+	if s.root == nil {
+		return nil
+	}
+	return s.root.Close()
+}
+
+const pinResolve = unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV
+
+func openPinRoot(path string) (*os.File, error) {
+	fd, err := unix.Openat2(unix.AT_FDCWD, path, &unix.OpenHow{
+		Flags:   unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_NO_SYMLINKS,
+	})
+	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open pin root %s: %w", path, err)
+	}
+	root := os.NewFile(uintptr(fd), path)
+	var stat unix.Statfs_t
+	if err := unix.Fstatfs(fd, &stat); err != nil {
+		return nil, errors.Join(fmt.Errorf("inspect pin root %s: %w", path, err), root.Close())
+	}
+	if stat.Type != unix.BPF_FS_MAGIC {
+		return nil, root.Close()
+	}
+	return root, nil
+}
+
+func (s *Scanner) openPinPath(path string, flags uint64) (*os.File, error) {
+	if s.root == nil {
+		return nil, os.ErrNotExist
+	}
+	relative, err := filepath.Rel(s.fs(), path)
+	if err != nil || !filepath.IsLocal(relative) {
+		return nil, os.ErrNotExist
+	}
+	fd, err := unix.Openat2(int(s.root.Fd()), relative, &unix.OpenHow{
+		Flags:   flags | unix.O_CLOEXEC,
+		Resolve: pinResolve,
+	})
+	if errors.Is(err, unix.EXDEV) || errors.Is(err, unix.ELOOP) {
+		return nil, os.ErrNotExist
+	}
+	if err != nil {
+		return nil, &os.PathError{Op: "open pin path", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+func (s *Scanner) readDir(path string) ([]os.DirEntry, error) {
+	if !s.confined {
+		return os.ReadDir(path)
+	}
+	dir, err := s.openPinPath(path, unix.O_RDONLY|unix.O_DIRECTORY)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	entries = slices.DeleteFunc(entries, func(entry os.DirEntry) bool {
+		child, err := s.openPinPath(filepath.Join(path, entry.Name()), unix.O_PATH)
+		if err != nil {
+			return true
+		}
+		defer child.Close()
+		return !entry.IsDir() && !isPin(child)
+	})
+	slices.SortFunc(entries, func(a, b os.DirEntry) int {
+		return strings.Compare(a.Name(), b.Name())
+	})
+	return entries, nil
+}
+
+// MapPinEntries enumerates the map pin directory for a managed program.
+func (s *Scanner) MapPinEntries(owner kernel.ProgramID) ([]os.DirEntry, error) {
+	return s.readDir(s.b.MapPinDir(owner).String())
 }
 
 // WithOnMalformed sets a callback for unparseable filesystem entries.
@@ -138,12 +242,56 @@ func (s *Scanner) fs() string {
 	return s.b.mountPoint()
 }
 
-// MountPoint returns the bpffs mount point this scanner is
-// rooted at. Exposed so callers that need to walk the whole
-// tree (e.g. inspect's link-pin indexer) can do so without
-// re-encoding the layout's path conventions.
-func (s *Scanner) MountPoint() string {
-	return s.b.MountPoint()
+// WalkPinFiles visits files under the pin root. openPath is valid only
+// during visit and refers to the opened inode when observing live pins.
+func (s *Scanner) WalkPinFiles(ctx context.Context, visit func(path, openPath string) error) error {
+	return s.walkPinFiles(ctx, s.fs(), visit)
+}
+
+func (s *Scanner) walkPinFiles(ctx context.Context, directory string, visit func(string, string) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	entries, err := s.readDir(directory)
+	if err != nil {
+		// A pin observation is best effort. Skip unreadable directories.
+		return nil
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		path := filepath.Join(directory, entry.Name())
+		if entry.IsDir() {
+			if err := s.walkPinFiles(ctx, path, visit); err != nil {
+				return err
+			}
+		} else if err := s.visitPin(path, visit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Scanner) visitPin(path string, visit func(string, string) error) error {
+	if !s.confined {
+		return visit(path, path)
+	}
+	pin, err := s.openPinPath(path, unix.O_PATH)
+	if err != nil {
+		return nil
+	}
+	defer pin.Close()
+	if !isPin(pin) {
+		return nil
+	}
+	return visit(path, fmt.Sprintf("/proc/self/fd/%d", pin.Fd()))
+}
+
+func isPin(file *os.File) bool {
+	var stat unix.Stat_t
+	return unix.Fstat(int(file.Fd()), &stat) == nil &&
+		stat.Mode&unix.S_IFMT == unix.S_IFREG && stat.Nlink == 1
 }
 
 // xdpDir returns the XDP dispatcher directory.
@@ -172,7 +320,7 @@ func (s *Scanner) mapsDir() string {
 func (s *Scanner) ProgPins(ctx context.Context) iter.Seq2[ProgPin, error] {
 	return func(yield func(ProgPin, error) bool) {
 		fs := s.fs()
-		entries, err := os.ReadDir(fs)
+		entries, err := s.readDir(fs)
 		if err != nil {
 			if os.IsNotExist(err) {
 				return // directory doesn't exist: no pins
@@ -216,7 +364,7 @@ func (s *Scanner) ProgPins(ctx context.Context) iter.Seq2[ProgPin, error] {
 func (s *Scanner) MapDirs(ctx context.Context) iter.Seq2[MapDir, error] {
 	return func(yield func(MapDir, error) bool) {
 		mapsDir := s.mapsDir()
-		entries, err := os.ReadDir(mapsDir)
+		entries, err := s.readDir(mapsDir)
 		if err != nil {
 			if os.IsNotExist(err) {
 				return // directory doesn't exist: no map dirs
@@ -275,7 +423,7 @@ func (s *Scanner) DispatcherDirs(ctx context.Context) iter.Seq2[DispatcherDir, e
 				return
 			}
 
-			entries, err := os.ReadDir(t.dir)
+			entries, err := s.readDir(t.dir)
 			if err != nil {
 				if os.IsNotExist(err) {
 					continue // directory doesn't exist
@@ -329,7 +477,7 @@ func (s *Scanner) DispatcherDirs(ctx context.Context) iter.Seq2[DispatcherDir, e
 
 // countLinkFiles counts link_* files in a directory.
 func (s *Scanner) countLinkFiles(dir string) int {
-	entries, err := os.ReadDir(dir)
+	entries, err := s.readDir(dir)
 	if err != nil {
 		return 0
 	}
@@ -364,7 +512,7 @@ func (s *Scanner) DispatcherLinkPins(ctx context.Context) iter.Seq2[DispatcherLi
 				return
 			}
 
-			entries, err := os.ReadDir(t.dir)
+			entries, err := s.readDir(t.dir)
 			if err != nil {
 				if os.IsNotExist(err) {
 					continue
@@ -416,7 +564,7 @@ func (s *Scanner) DispatcherLinkPins(ctx context.Context) iter.Seq2[DispatcherLi
 func (s *Scanner) SharedMapPins(ctx context.Context) iter.Seq2[SharedMapPin, error] {
 	return func(yield func(SharedMapPin, error) bool) {
 		sharedDir := s.b.SharedMapPinDir()
-		entries, err := os.ReadDir(sharedDir)
+		entries, err := s.readDir(sharedDir)
 		if err != nil {
 			if os.IsNotExist(err) {
 				return // directory doesn't exist: no shared pins
@@ -449,6 +597,14 @@ func (s *Scanner) SharedMapPins(ctx context.Context) iter.Seq2[SharedMapPin, err
 // PathExists checks if a path exists on the filesystem.
 // Used to verify store-recorded pin paths actually exist.
 func (s *Scanner) PathExists(path string) bool {
+	if s.confined {
+		pin, err := s.openPinPath(path, unix.O_PATH)
+		if err != nil {
+			return false
+		}
+		defer pin.Close()
+		return isPin(pin)
+	}
 	_, err := os.Stat(path)
 	return err == nil
 }

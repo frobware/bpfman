@@ -1,5 +1,6 @@
 //! Input file capture; ELF interpretation and kernel objects belong to the backend.
 use crate::load_error::LoadCause;
+use bpfman_model::MapPinName;
 use bpfman_model::ProgramSpec;
 use std::{
     collections::BTreeMap, fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path,
@@ -8,8 +9,8 @@ use std::{
 pub(super) struct LocalObject {
     pub(super) bytes: Vec<u8>,
     pub(super) license: String,
-    pub(super) maps: Vec<String>,
-    pub(super) shared_maps: Vec<String>,
+    pub(super) maps: Vec<MapPinName>,
+    pub(super) shared_maps: Vec<MapPinName>,
     pub(super) globals: BTreeMap<String, Vec<u8>>,
 }
 

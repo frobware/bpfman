@@ -2,6 +2,7 @@
 
 use aya::maps::{ArrayOfMaps, HashOfMaps, Map, MapData, MapError};
 use aya_obj::generated::bpf_map_type::{BPF_MAP_TYPE_ARRAY_OF_MAPS, BPF_MAP_TYPE_HASH_OF_MAPS};
+use bpfman_model::MapPinName;
 use object::{Object, ObjectSection, ObjectSymbol};
 use std::{collections::BTreeSet, io, os::fd::AsFd};
 
@@ -121,13 +122,14 @@ pub(super) fn parse(bytes: &[u8], parsed: &aya_obj::Object) -> io::Result<Vec<En
 pub(super) fn populate(
     bpf: &mut aya::Ebpf,
     entries: &[Entry],
-    sources: &[(String, bpfman_fs::PinSource<'_>)],
-    fresh: &[String],
+    sources: &[(MapPinName, bpfman_fs::PinSource<'_>)],
+    fresh: &[MapPinName],
 ) -> Result<(), crate::failure::LoadCause> {
     use crate::failure::LoadCause;
 
     let reused = |name: &str| {
-        sources.iter().any(|(source, _)| source == name) && !fresh.iter().any(|n| n == name)
+        sources.iter().any(|(source, _)| source.as_str() == name)
+            && !fresh.iter().any(|n| n.as_str() == name)
     };
     let map_error = |e| LoadCause::Map(Box::new(e));
     let get_map = |name: &str| {

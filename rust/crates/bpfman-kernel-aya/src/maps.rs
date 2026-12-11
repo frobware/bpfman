@@ -6,6 +6,7 @@ use crate::{
 use aya::maps::{MapData, MapInfo};
 use bpfman_fs::{KernelResult, MapDefinition, MapPinning, PinSource, PinTarget, RuntimeWriter};
 use bpfman_kernel::Error;
+use bpfman_model::MapPinName;
 use std::{collections::BTreeMap, num::NonZeroU32};
 
 pub(super) struct Definition<'a> {
@@ -102,9 +103,10 @@ pub(super) fn inventory(
             e,
         )
     })?;
-    if maps.keys().any(|name| {
-        name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    }) {
+    if maps
+        .keys()
+        .any(|name| name.parse::<bpfman_model::MapPinName>().is_err())
+    {
         return Err(LoadCause::Invalid("invalid map inventory name".into()).into());
     }
     Ok(Some(
@@ -120,7 +122,7 @@ impl Kernel {
         writer: &RuntimeWriter<'_>,
         prepared: &bpfman_fs::PreparedLoad,
         bytes: &[u8],
-        names: &[String],
+        names: &[MapPinName],
     ) -> Result<Vec<bpfman_fs::MapPin>, bpfman_core::EffectFailure<Vec<bpfman_fs::MapPin>, Error>>
     {
         let mut acquired = Vec::new();
@@ -161,7 +163,7 @@ impl Kernel {
                 })?
         };
         for name in names {
-            let Some(map) = object.maps.get(name) else {
+            let Some(map) = object.maps.get(name.as_str()) else {
                 return Err(bpfman_core::EffectFailure {
                     cause: LoadCause::Invalid("shared map disappeared".into()).into(),
                     remaining: acquired,
@@ -171,7 +173,7 @@ impl Kernel {
                 writer,
                 name,
                 &Definition {
-                    name,
+                    name: name.as_str(),
                     map,
                     btf: btf.as_ref().map(|fd| fd.as_fd()),
                 },

@@ -122,7 +122,7 @@ impl<S: bpfman_store::OpenStore + bpfman_store::CommitLoad> LoadEffects for Stor
         Fake::program_id(p)
     }
 
-    fn map_names(kernel: &Kernel) -> &[String] {
+    fn map_names(kernel: &Kernel) -> &[MapPinName] {
         Fake::map_names(kernel)
     }
 
@@ -140,7 +140,7 @@ impl<S: bpfman_store::OpenStore + bpfman_store::CommitLoad> LoadEffects for Stor
         w: &RuntimeWriter<'_>,
         k: &Kernel,
         d: &Directory,
-        n: &str,
+        n: &MapPinName,
     ) -> Result<Map, EffectFailure<Option<Map>, Error>> {
         self.fake.pin_map(w, k, d, n).map_err(mapped)
     }

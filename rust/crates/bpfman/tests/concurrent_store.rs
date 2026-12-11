@@ -45,14 +45,13 @@ where
                         scope.spawn(move || {
                             // Startup and opening a fresh reader must complete while
                             // the other thread owns the giant lock, before it releases it.
-                            let active = ActiveStore::open_existing(
+                            let active = ActiveStore::open_with_cancellation(
                                 backend,
                                 layout,
                                 Duration::from_millis(50),
                                 &Cancellation::new(),
                             )
-                            .expect("reader startup must not wait for writer")
-                            .expect("existing store");
+                            .expect("reader startup must not wait for writer");
                             let runtime = RuntimeDirectory::open_existing(layout.clone())
                                 .expect("read-only runtime")
                                 .expect("runtime");
@@ -302,14 +301,13 @@ fn readers_recheck_after_writer_upgrades_numbered_and_legacy_schemas() {
 
                     let layout = &layout;
                     let worker = scope.spawn(move || {
-                        ActiveStore::open_existing(
+                        ActiveStore::open_with_cancellation(
                             ObservedBackend(seen),
                             layout,
                             BUDGET,
                             &Cancellation::new(),
                         )
                         .expect("recheck upgraded store")
-                        .expect("existing store")
                     });
 
                     observations
@@ -402,4 +400,127 @@ fn retained_dispatcher_reads_honor_cancellation_during_schema_admission() {
             },
         )
         .expect("writer scope");
+}
+
+#[test]
+fn startup_rejects_a_gap_in_the_current_migration_ledger() {
+    let temporary = tempfile::tempdir().expect("runtime");
+    let layout = RuntimeLayout::try_from(temporary.path().to_owned()).expect("layout");
+    let backend = bpfman_store_sqlite::Backend;
+    drop(ActiveStore::open(backend, &layout, BUDGET).expect("initialize"));
+    let connection = rusqlite::Connection::open(layout.database_path()).expect("database");
+    connection
+        .execute("DELETE FROM goose_db_version WHERE version_id = 2", [])
+        .expect("remove migration entry");
+    let error = ActiveStore::open(backend, &layout, BUDGET)
+        .err()
+        .expect("reject ledger gap");
+    assert_eq!(error.kind(), bpfman_runtime::ErrorKind::IncompatibleState);
+    assert!(
+        std::iter::successors(Some(&error as &dyn std::error::Error), |cause| cause
+            .source())
+        .any(|cause| cause.to_string().contains("migration 2")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn startup_restores_wal_for_a_current_store() {
+    let temporary = tempfile::tempdir().expect("runtime");
+    let layout = RuntimeLayout::try_from(temporary.path().to_owned()).expect("layout");
+    let backend = bpfman_store_sqlite::Backend;
+    drop(ActiveStore::open(backend, &layout, BUDGET).expect("initialize"));
+    let connection = rusqlite::Connection::open(layout.database_path()).expect("database");
+    let mode: String = connection
+        .query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))
+        .expect("switch journal mode");
+    assert_eq!(mode, "delete");
+    drop(connection);
+
+    let runtime = RuntimeDirectory::open_existing(layout.clone())
+        .expect("open runtime")
+        .expect("runtime");
+    runtime
+        .with_writer(
+            AcquireOptions {
+                timeout: BUDGET,
+                cancelled: None,
+            },
+            |_| {
+                let error = std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| ActiveStore::open(backend, &layout, Duration::from_millis(20)))
+                        .join()
+                        .expect("database startup")
+                        .err()
+                        .expect("WAL setup must wait for writer")
+                });
+                assert_eq!(
+                    error.kind(),
+                    bpfman_runtime::ErrorKind::TimedOut,
+                    "{error:?}"
+                );
+            },
+        )
+        .expect("held writer lock");
+
+    let _store = ActiveStore::open(backend, &layout, BUDGET).expect("restore WAL");
+    let connection = rusqlite::Connection::open(layout.database_path()).expect("database");
+    let mode: String = connection
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .expect("read journal mode");
+    assert_eq!(mode, "wal");
+}
+
+#[test]
+fn startup_retries_a_busy_sqlite_probe() {
+    struct ObserveBusy(mpsc::Sender<()>);
+
+    impl OpenStore for ObserveBusy {
+        type Reader = bpfman_store_sqlite::Store;
+
+        fn open_reader(
+            &self,
+            runtime: &RuntimeDirectory,
+        ) -> Result<Option<Self::Reader>, bpfman_store::Error> {
+            let result = bpfman_store_sqlite::Backend.open_reader(runtime);
+            if result.is_err() {
+                self.0.send(()).expect("notify that the probe failed");
+            }
+            result
+        }
+
+        fn open(
+            &self,
+            writer: &bpfman_fs::RuntimeWriter<'_>,
+        ) -> Result<Self::Reader, bpfman_store::Error> {
+            bpfman_store_sqlite::Backend.open(writer)
+        }
+    }
+
+    let temporary = tempfile::tempdir().expect("runtime");
+    let layout = RuntimeLayout::try_from(temporary.path().to_owned()).expect("layout");
+    drop(ActiveStore::open(bpfman_store_sqlite::Backend, &layout, BUDGET).expect("initialize"));
+    let connection = rusqlite::Connection::open(layout.database_path()).expect("database");
+    let mode: String = connection
+        .query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))
+        .expect("switch journal mode");
+    assert_eq!(mode, "delete");
+    connection
+        .execute_batch("BEGIN EXCLUSIVE")
+        .expect("hold SQLite lock");
+
+    std::thread::scope(|scope| {
+        let (notify, observed) = mpsc::channel();
+        let worker = scope.spawn(|| ActiveStore::open(ObserveBusy(notify), &layout, BUDGET));
+        let first_attempt = observed.recv_timeout(BUDGET * 2);
+        connection
+            .execute_batch("ROLLBACK")
+            .expect("release SQLite lock");
+        first_attempt.expect("observe the probe exhaust SQLite's busy timeout");
+        worker
+            .join()
+            .expect("startup thread")
+            .expect("retry startup");
+    });
 }

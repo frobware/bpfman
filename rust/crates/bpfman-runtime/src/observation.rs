@@ -353,9 +353,11 @@ fn build<K: KernelObservations>(
         let (pin_path, present) = match view {
             View::Load => (None, false),
             View::Get(_) => match pins.iter().find(|pin| pin.id == map.id) {
-                Some(pin) => (Some(path(directory.join(&pin.name))?), true),
-                None if map.name.starts_with('.') => (None, false),
-                None => (Some(path(directory.join(&map.name))?), false),
+                Some(pin) => (Some(path(directory.join(pin.name.as_str()))?), true),
+                None => match map.name.parse::<bpfman_model::MapPinName>() {
+                    Ok(name) => (Some(path(directory.join(name.as_str()))?), false),
+                    Err(_) => (None, false),
+                },
             },
         };
         maps.push(ObservedMap {
@@ -457,15 +459,6 @@ impl<S: OpenStore, K: bpfman_kernel::ProgramInventory> Bpfman<S, K> {
             cancellation,
         )
     }
-}
-
-/// List kernel-only programs for a runtime whose store has not been created.
-pub fn list_unmanaged_programs(
-    kernel: &impl bpfman_kernel::ProgramInventory,
-    filter: &bpfman_core::ProgramFilter,
-    cancellation: &crate::Cancellation,
-) -> Result<Vec<bpfman_model::ProgramListEntry>, ObservationError> {
-    inventory_entries(kernel, Vec::new(), filter, cancellation)
 }
 
 fn inventory_entries(

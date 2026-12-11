@@ -9,6 +9,7 @@ import (
 
 const (
 	sqlReadSchemaVersion      = "SELECT MAX(version_id) FROM " + goose.DefaultTablename
+	sqlReadMigrationHistory   = "SELECT version_id FROM " + goose.DefaultTablename
 	sqlReadLegacySchemaMarker = `
 		SELECT user_version, EXISTS (SELECT 1 FROM sqlite_schema WHERE name = ?)
 		FROM pragma_user_version`
@@ -16,6 +17,7 @@ const (
 		WITH programs AS (` + sqlListPrograms + `)
 		SELECT programs.*, links.id, links.kernel_prog_id, links.kernel_link_id
 		FROM programs CROSS JOIN links LIMIT 0`
+	sqlReadJournalMode          = "PRAGMA journal_mode"
 	sqlEnableWAL                = "PRAGMA journal_mode = WAL"
 	sqlCheckpointStagedDatabase = "PRAGMA wal_checkpoint(TRUNCATE)"
 

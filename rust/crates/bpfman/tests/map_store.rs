@@ -32,7 +32,7 @@ fn exercise<S: OpenStore + CommitLoad + UnloadStore + Copy>(backend: S) {
     let spec = ProgramSpec::Kprobe("entry".try_into().expect("symbol"));
     let metadata = BTreeMap::new();
     let globals = BTreeMap::new();
-    let names = vec!["counter".to_owned()];
+    let names = vec!["counter".parse().expect("map name")];
     let source = bpfman_model::ProgramSource::File(Some("source.o".into()));
     let record = |raw, owner: Option<u32>| LoadRecord {
         owner: "",
@@ -78,10 +78,13 @@ fn exercise<S: OpenStore + CommitLoad + UnloadStore + Copy>(backend: S) {
         );
         assert_eq!(reader.read_records().expect("atomic refusal"), before);
         let mut invalid = record(45, Some(42));
-        let bad_names = vec!["../escape".to_owned()];
+        let bad_names = vec![names[0].clone(), names[0].clone()];
         invalid.shared_maps = &bad_names;
         assert!(backend.commit_program(w, invalid).is_err());
-        assert_eq!(reader.read_records().expect("invalid name refused"), before);
+        assert_eq!(
+            reader.read_records().expect("duplicate name refused"),
+            before
+        );
 
         // Adding users changes the reference count, not this program's identity.
         backend

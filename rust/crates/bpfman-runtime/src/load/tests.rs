@@ -8,6 +8,7 @@ use crate::{
 };
 use bpfman_core::{CompensationKind, EffectFailure};
 use bpfman_fs::{RuntimeDirectory, RuntimeLayout};
+use bpfman_model::MapPinName;
 use bpfman_model::Symbol;
 use std::time::Duration;
 use std::{
@@ -98,7 +99,7 @@ struct Program(Receipt);
 struct Map(Receipt);
 struct BytecodeReceipt(Receipt);
 struct Directory(Receipt);
-struct Kernel(Rc<Counts>, Vec<String>);
+struct Kernel(Rc<Counts>, Vec<MapPinName>);
 impl Drop for Kernel {
     fn drop(&mut self) {
         self.0.handles.set(self.0.handles.get() - 1);
@@ -360,7 +361,7 @@ impl LoadEffects for Fake {
         pin.0.program_id
     }
 
-    fn map_names(kernel: &Kernel) -> &[String] {
+    fn map_names(kernel: &Kernel) -> &[MapPinName] {
         &kernel.1
     }
 
@@ -382,11 +383,11 @@ impl LoadEffects for Fake {
         writer: &RuntimeWriter<'_>,
         _: &Kernel,
         directory: &Directory,
-        name: &str,
+        name: &MapPinName,
     ) -> Result<Map, EffectFailure<Option<Map>, TestError>> {
         assert!(self.resources.contains(&directory.0.resource));
 
-        let n = name.parse::<u8>().expect("map fixture name");
+        let n = name.as_str().parse::<u8>().expect("map fixture name");
         self.pin(writer, Event::PinMap(n), Resource::Map(n))
             .map(Map)
             .map_err(|f| wrap_partial(f, Map))
@@ -405,7 +406,7 @@ impl LoadEffects for Fake {
         for name in &input.object.maps {
             assert!(
                 self.resources
-                    .contains(&Resource::Map(name.parse().expect("map id")))
+                    .contains(&Resource::Map(name.as_str().parse().expect("map id")))
             );
         }
 
@@ -524,7 +525,10 @@ fn invoke_cancellable<F: LoadEffects>(
                 globals: Default::default(),
                 bytes: b"ELF snapshot".to_vec(),
                 license: "GPL".into(),
-                maps: maps.iter().map(|s| (*s).into()).collect(),
+                maps: maps
+                    .iter()
+                    .map(|s| s.parse().expect("map fixture name"))
+                    .collect(),
             },
             source: &bpfman_model::ProgramSource::File(Some("original.o".into())),
             spec: &bpfman_model::ProgramSpec::Tracepoint(

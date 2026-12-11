@@ -3,6 +3,7 @@
 
 use bpfman_core::EffectFailure;
 use bpfman_fs::RuntimeWriter;
+use bpfman_model::MapPinName;
 use bpfman_model::{StoredProgram, StoredProgramSummary};
 use bpfman_store::{
     CommitLoad, Error, ErrorKind, LoadRecord, OpenStore, ProgramReader, UnloadObservation,
@@ -167,7 +168,7 @@ impl<R: ProgramReader> ProgramReader for Reader<R> {
     }
     fn read_shared_maps(
         &mut self,
-    ) -> Result<std::collections::BTreeMap<String, Vec<NonZeroU32>>, Error> {
+    ) -> Result<std::collections::BTreeMap<MapPinName, Vec<NonZeroU32>>, Error> {
         self.reader.read_shared_maps()
     }
 

@@ -30,7 +30,14 @@ fn sparse_initializers_and_named_outer_maps_are_validated() -> Result {
     assert!(info.shared_maps.is_empty());
     let shared = validate(&fixture("map_of_maps_initializers_shared.bpf.o")?)?;
     assert_eq!(shared.maps.len(), 4);
-    assert_eq!(shared.shared_maps, ["mom_seed_array", "mom_seed_hash"]);
+    assert_eq!(
+        shared
+            .shared_maps
+            .iter()
+            .map(|name| name.as_str())
+            .collect::<Vec<_>>(),
+        ["mom_seed_array", "mom_seed_hash"]
+    );
     Ok(())
 }
 

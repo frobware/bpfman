@@ -6,6 +6,7 @@ use crate::{
     error::{Failure, io},
 };
 use bpfman_core::EffectFailure;
+use bpfman_model::MapPinName;
 use rustix::fs::{Mode, OFlags, RenameFlags, fstat, fstatfs, mkdirat, openat2, renameat_with};
 use std::{
     fs::File,
@@ -388,11 +389,18 @@ impl PreparedLoad {
 }
 
 impl MapDirectory {
-    /// Pin one private map. Names are validated here; ELF symbols are not paths.
+    /// Pin one private map under its owned container.
+    ///
+    /// ```compile_fail,E0308
+    /// use bpfman_fs::{MapDirectory, MapPinning, RuntimeWriter};
+    /// fn pin(dir: &MapDirectory, writer: &RuntimeWriter<'_>, name: &str, map: &impl MapPinning) {
+    ///     let _ = dir.pin_map(writer, name, map);
+    /// }
+    /// ```
     pub fn pin_map(
         &self,
         writer: &RuntimeWriter<'_>,
-        name: &str,
+        name: &MapPinName,
         map: &impl crate::MapPinning,
     ) -> Result<MapPin, EffectFailure<Option<MapPin>, Error>> {
         let fail = |cause| EffectFailure {
@@ -400,17 +408,16 @@ impl MapDirectory {
             remaining: None,
         };
         self.entry.check_writer(writer).map_err(fail)?;
-        validate_map_name(name).map_err(fail)?;
         let parent = super::removal::open_owned(&self.entry).map_err(fail)?;
         let owned = entry(
             writer,
             &parent,
             format!("fs/maps/{}", self.entry.name),
-            name.to_owned(),
+            name.as_str().to_owned(),
             false,
         )
         .map_err(fail)?;
-        map.pin(crate::PinTarget(&proc_path(&parent).join(name)))
+        map.pin(crate::PinTarget(&proc_path(&parent).join(name.as_str())))
             .map_err(|e| fail(Failure::Kernel(e).into()))?;
         let mut receipt = MapPin {
             entry: Box::new(owned),
@@ -424,17 +431,6 @@ impl MapDirectory {
             }),
         }
     }
-}
-
-pub(super) fn validate_map_name(name: &str) -> Result<(), Error> {
-    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-        return Err(Failure::Unsafe(
-            "map pin name must contain only ASCII letters, digits, and underscores",
-        )
-        .into());
-    }
-
-    Ok(())
 }
 
 impl ProgramPin {

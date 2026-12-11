@@ -20,10 +20,14 @@ impl Volumes for Backend {
         request: &VolumeRequest,
         _: &Cancellation,
     ) -> Result<(), Status> {
-        self.0
-            .lock()
-            .expect("calls")
-            .push((program.into(), request.maps().to_vec()));
+        self.0.lock().expect("calls").push((
+            program.into(),
+            request
+                .maps()
+                .iter()
+                .map(|name| name.as_str().to_owned())
+                .collect(),
+        ));
         Ok(())
     }
     fn unpublish(&self, _: &str, _: &Path, _: &Cancellation) -> Result<(), Status> {

@@ -406,7 +406,7 @@ where
         state.map_pins.insert(
             id,
             vec![ObservedMapPin {
-                name: "tracepoint_stats_map".into(),
+                name: "tracepoint_stats_map".parse().expect("map name"),
                 id: 100,
             }],
         );

@@ -44,6 +44,11 @@ fn sqlite_go_interoperability() {
 }
 
 #[test]
+fn sqlite_simultaneous_go_and_rust_startup() {
+    go_compatibility::simultaneous_startup();
+}
+
+#[test]
 fn sqlite_cancellation_boundaries() {
     let _timing = support::TestTiming::start("sqlite_cancellation_boundaries");
     cancellation::exercise(bpfman_store_sqlite::Backend);

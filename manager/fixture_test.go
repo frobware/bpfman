@@ -92,10 +92,10 @@ func newTestFixtureWithOptionsAndStore(
 	}
 
 	// Centralised ensure call in fixture
-	ensuredRuntime, err := runtime.New(layout, runtime.NoOpMounter{}, testLogger())
+	_, err = runtime.New(layout, runtime.NoOpMounter{}, testLogger())
 	require.NoError(t, err, "failed to ensure runtime")
 
-	mgr, err := manager.New(ensuredRuntime, puller, managerStore, kernel, validator, testLogger())
+	mgr, err := manager.New(fs.NewFixtureRuntime(layout), puller, managerStore, kernel, validator, testLogger())
 	require.NoError(t, err, "failed to create manager")
 	bcDir := t.TempDir()
 	return &testFixture{

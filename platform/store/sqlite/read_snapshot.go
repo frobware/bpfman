@@ -27,6 +27,18 @@ func (s *sqliteStore) ReadSnapshot(ctx context.Context, read func(platform.Obser
 }
 
 func (s *sqliteStore) readSnapshot(ctx context.Context, read func(platform.ObservationReader) error) error {
+	return s.withReadSnapshot(ctx, func(reader *sqliteStore) error {
+		if err := reader.checkSchemaVersion(ctx); err != nil || read == nil {
+			return err
+		}
+		if err := reader.prepareStatements(ctx); err != nil {
+			return err
+		}
+		return read(reader)
+	})
+}
+
+func (s *sqliteStore) withReadSnapshot(ctx context.Context, read func(*sqliteStore) error) error {
 	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return fmt.Errorf("begin read snapshot: %w", err)
@@ -35,16 +47,6 @@ func (s *sqliteStore) readSnapshot(ctx context.Context, read func(platform.Obser
 
 	reader := &sqliteStore{db: s.reader, conn: tx, logger: s.logger}
 	reader.snapshotStatements = &snapshotStatements{tx: tx, prepared: make(map[string]*sql.Stmt)}
-	if err := reader.checkSchemaVersion(ctx); err != nil {
-		return err
-	}
-	if read == nil {
-		return tx.Commit()
-	}
-	if err := reader.prepareStatements(ctx); err != nil {
-		return err
-	}
-
 	if err := read(reader); err != nil {
 		return err
 	}

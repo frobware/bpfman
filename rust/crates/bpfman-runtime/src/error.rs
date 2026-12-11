@@ -30,7 +30,9 @@ impl From<Error> for crate::LinkCause {
 
 pub(super) fn store_error(source: bpfman_store::Error) -> Error {
     let kind = match source.kind() {
-        bpfman_store::ErrorKind::Unavailable => ErrorKind::Unavailable,
+        bpfman_store::ErrorKind::Unavailable
+        | bpfman_store::ErrorKind::Contended
+        | bpfman_store::ErrorKind::SetupRequired => ErrorKind::Unavailable,
         bpfman_store::ErrorKind::IncompatibleState | bpfman_store::ErrorKind::UpgradeRequired => {
             ErrorKind::IncompatibleState
         }

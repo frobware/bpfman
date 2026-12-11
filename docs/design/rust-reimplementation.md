@@ -9095,16 +9095,18 @@ through either a variable or a nested pure call.
 
 ### SQLite open and schema upgrade parity
 
-Rust read commands leave a missing store absent. Managed list commands return
-empty results and gets report missing records. Program list with `--all`
-can still enumerate the kernel when neither attachment filter is set.
-An existing database is opened read-only and
-each store observation validates its schema in the same transaction as its
-queries. An older schema, including the recognized pre-Goose epoch, waits on the
-runtime writer lock and retries once. Dispatcher gets and lists pass caller
-cancellation through to that wait and check it before querying SQLite.
+Go and Rust commands that need the database use one startup operation.
+It returns a ready store handle. Go read commands keep a read-only pool and
+prepare queries inside their read snapshots. Go mutation commands also open a
+writer pool and prepare its statements. A current store opens without the
+runtime writer lock. For a missing store or an upgrade, startup takes the lock and rechecks
+before creating or migrating. Other commands can read a current store while
+a mutation holds the runtime lock. Each observation validates its schema
+in the same SQLite transaction as its queries. Both startup paths retry SQLite
+contention after SQLite’s own busy timeout. Go uses its configured retry
+schedule. Rust uses bounded delays of 50, 200, and 800 ms.
 
-A Rust mutable open applies the same Go migration SQL, with each change and its
+Rust applies the same Go migration SQL, with each change and its
 Goose ledger entry committed in one transaction. Both writers refuse unknown
 unversioned files and gaps below the recorded version. Initial creation runs
 against a sibling database in a directory created with mode `0700`,
@@ -9121,8 +9123,9 @@ connection through migration and opens the read-only store before releasing it. 
 statements. Rusqlite prepares each statement in
 the embedded migration batch in order.
 
-The shared CLI contract checks absent program, link, and dispatcher reads
-against both binaries. Adapter tests cover populated numbered and legacy
+The shared CLI contract starts Go and Rust listings concurrently against a
+missing store and an older store and checks that migration is applied once.
+Adapter tests cover populated numbered and legacy
 upgrades, rollback of a failed migration, and missing ledger entries.
 The Rust contention test covers both newly opened and retained readers.
 
@@ -9137,3 +9140,12 @@ once and treat persistent EAGAIN and other lookup failures as unknown. A live
 link resolves earlier unknown observations for its program. Programs that
 remain unknown are omitted from either filter with a warning. Other matching
 records are returned even when optional kernel program details are unavailable.
+
+### Typed map pin names
+
+Rust parses map pin names at ELF, SQLite, filesystem, and CSI request
+boundaries. Pin acquisition and reuse take a `MapPinName`, whose private
+representation holds a single bpffs component. SQLite and CLI output retain
+their string formats. The filesystem adapter resolves validated components
+under opened bpffs directories and passes confined pin descriptors to kernel
+lookups.

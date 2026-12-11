@@ -7,6 +7,7 @@ import (
 
 	"github.com/bpfman/bpfman"
 	"github.com/bpfman/bpfman/dispatcher"
+	"github.com/bpfman/bpfman/fs"
 	"github.com/bpfman/bpfman/kernel"
 	"github.com/bpfman/bpfman/lock"
 	"github.com/bpfman/bpfman/manager/action"
@@ -249,7 +250,12 @@ func (m *Manager) cleanupSharedMapPins(ctx context.Context, programID kernel.Pro
 
 	bpffs := m.rt.BPFFS()
 	for _, mapName := range orphaned {
-		path := bpffs.SharedMapPin(mapName)
+		name, err := fs.ParseMapPinName(mapName)
+		if err != nil {
+			m.logger.WarnContext(ctx, "invalid stored shared map pin name", "program_id", programID, "error", err)
+			continue
+		}
+		path := bpffs.SharedMapPin(name)
 		if err := bpffs.RemoveSharedMapPin(path); err != nil {
 			m.logger.WarnContext(ctx, "failed to remove orphaned shared map pin",
 				"program_id", programID,

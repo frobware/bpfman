@@ -349,17 +349,14 @@ fn batch_mutations_hold_one_writer_scope_for_all_operands() {
                 })
                 .count()
         };
+        assert_eq!(opens("lock.wait"), 1, "one lock acquisition for the batch");
+        assert_eq!(opens("lock.held"), 1, "one writer scope for the batch");
+        assert_eq!(opens("store.open_reader"), 1, "open the current store once");
         assert_eq!(
-            opens("lock.wait"),
-            2,
-            "startup and one admission for the full batch"
+            opens("store.open_or_create"),
+            0,
+            "startup requires no writer"
         );
-        assert_eq!(
-            opens("lock.held"),
-            2,
-            "one scope each for startup and the batch"
-        );
-        assert_eq!(opens("store.open_or_create"), 1, "reuse the startup store");
         assert!(!names(&trace).iter().any(|name| name == "store.create"));
     }
 }

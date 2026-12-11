@@ -3,6 +3,7 @@
 //! Constructing a layout performs no I/O and proves only that its root is a
 //! validated absolute path, not that directories exist or bpffs is mounted.
 
+use bpfman_model::MapPinName;
 use std::{os::fd::OwnedFd, path::PathBuf};
 
 mod maps;
@@ -193,7 +194,7 @@ pub struct RuntimeIdentity(artifacts::Identity);
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ObservedMapPin {
     /// Full filesystem component, unaffected by kernel name truncation.
-    pub name: String,
+    pub name: MapPinName,
     /// Identity read from the pinned BPF map.
     pub id: u32,
 }

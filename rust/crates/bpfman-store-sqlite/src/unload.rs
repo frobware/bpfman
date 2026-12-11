@@ -74,9 +74,10 @@ fn validate(writer: &RuntimeWriter<'_>, id: NonZeroU32, row: &Snapshot) -> Resul
 
     let shared: Vec<String> =
         serde_json::from_str(&row.shared).map_err(|_| invalid(id, "invalid shared-map names"))?;
-    if shared.iter().any(|name| {
-        name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    }) {
+    if shared
+        .iter()
+        .any(|name| name.parse::<bpfman_model::MapPinName>().is_err())
+    {
         return Err(invalid(id, "invalid shared-map name"));
     }
     let layout = writer.layout();

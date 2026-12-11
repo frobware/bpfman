@@ -45,6 +45,9 @@ pub use xdp::{
 mod xdp_config;
 pub use xdp_config::{InvalidXdpConfig, XDP_MAX_MEMBERS, XdpConfig, XdpPriority, XdpSlot};
 
+mod map_pin_name;
+pub use map_pin_name::{InvalidMapPinName, MapPinName};
+
 mod link;
 mod link_kind;
 mod load;

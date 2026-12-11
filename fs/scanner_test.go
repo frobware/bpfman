@@ -43,3 +43,30 @@ func TestScanner_DispatcherParsing_Strict(t *testing.T) {
 	assert.Len(t, state.DispatcherLinkPins, 1)
 	assert.Equal(t, 2, malformed)
 }
+
+func TestMountedScannerSkipsOrdinaryPinTree(t *testing.T) {
+	layout, err := fs.New(t.TempDir())
+	require.NoError(t, err)
+	bpffs := layout.BPFFS()
+	path := filepath.Join(bpffs.MountPoint(), "links", "1")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
+	require.NoError(t, os.WriteFile(path, nil, 0600))
+
+	mounted, err := fs.OpenMountedScanner(bpffs)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, mounted.Close()) })
+	for _, tc := range []struct {
+		scanner *fs.Scanner
+		want    []string
+	}{
+		{mounted, nil},
+		{bpffs.Scanner(), []string{path}},
+	} {
+		var visited []string
+		require.NoError(t, tc.scanner.WalkPinFiles(context.Background(), func(pin, _ string) error {
+			visited = append(visited, pin)
+			return nil
+		}))
+		require.Equal(t, tc.want, visited)
+	}
+}

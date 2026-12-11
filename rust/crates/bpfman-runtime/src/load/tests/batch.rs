@@ -128,7 +128,7 @@ impl LoadEffects for Batch {
         Fake::program_id(p)
     }
 
-    fn map_names(kernel: &Kernel) -> &[String] {
+    fn map_names(kernel: &Kernel) -> &[MapPinName] {
         Fake::map_names(kernel)
     }
 
@@ -146,7 +146,7 @@ impl LoadEffects for Batch {
         w: &RuntimeWriter<'_>,
         k: &Kernel,
         d: &Directory,
-        n: &str,
+        n: &MapPinName,
     ) -> Result<Map, EffectFailure<Option<Map>, TestError>> {
         self.members[self.current].pin_map(w, k, d, n)
     }
@@ -196,7 +196,10 @@ fn invoke_batch(
         globals: BTreeMap::new(),
         bytes: b"ELF".to_vec(),
         license: "GPL".into(),
-        maps: vec!["1".into(), "2".into(), "3".into()],
+        maps: ["1", "2", "3"]
+            .into_iter()
+            .map(|s| s.parse().expect("map name"))
+            .collect(),
     };
     let name = Symbol::try_from("trace").expect("symbol");
     let metadata = BTreeMap::new();

@@ -12,7 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/bpfman/bpfman"
-	"github.com/bpfman/bpfman/fs/runtime"
+	"github.com/bpfman/bpfman/fs"
 	"github.com/bpfman/bpfman/kernel"
 	"github.com/bpfman/bpfman/manager"
 	"github.com/bpfman/bpfman/platform"
@@ -186,8 +186,7 @@ func TestListProgramEntriesAttachmentObservation(t *testing.T) {
 			bpfman.TracepointDetails{Group: "syscalls", Name: "sys_enter_kill"}))
 		require.NoError(t, err)
 	}
-	rt, err := runtime.New(fix.Layout, runtime.NoOpMounter{}, testLogger())
-	require.NoError(t, err)
+	rt := fs.NewFixtureRuntime(fix.Layout)
 
 	t.Run("unsettled link", func(t *testing.T) {
 		k := &attachmentLookupKernel{KernelOperations: fix.Kernel, linkErrors: map[kernel.LinkID]error{first: unix.EAGAIN}}
@@ -203,7 +202,7 @@ func TestListProgramEntriesAttachmentObservation(t *testing.T) {
 
 	t.Run("failed link followed by a live link", func(t *testing.T) {
 		k := &attachmentLookupKernel{KernelOperations: fix.Kernel, linkErrors: map[kernel.LinkID]error{first: unix.EPERM}}
-		mgr := manager.NewObservations(rt, fix.Store, k, testLogger())
+		mgr := manager.NewObservations(rt.Layout(), fix.Store, k, testLogger())
 
 		result, err := mgr.ListProgramEntries(ctx, bpfman.WithAttached())
 		require.NoError(t, err)
@@ -219,7 +218,7 @@ func TestListProgramEntriesAttachmentObservation(t *testing.T) {
 				k := &attachmentLookupKernel{KernelOperations: fix.Kernel, linkErrors: map[kernel.LinkID]error{
 					first: problem, second: unix.ENOENT,
 				}}
-				mgr := manager.NewObservations(rt, fix.Store, k, testLogger())
+				mgr := manager.NewObservations(rt.Layout(), fix.Store, k, testLogger())
 
 				result, err := mgr.ListProgramEntries(ctx, bpfman.WithUnattached())
 				require.NoError(t, err)
@@ -237,7 +236,7 @@ func TestListProgramEntriesAttachmentObservation(t *testing.T) {
 		fix.Kernel.InjectKernelLink(first, bpfman.LinkKindTracepoint, programID+1)
 		t.Cleanup(func() { fix.Kernel.InjectKernelLink(first, bpfman.LinkKindTracepoint, programID) })
 		k := &attachmentLookupKernel{KernelOperations: fix.Kernel, linkErrors: map[kernel.LinkID]error{second: unix.ENOENT}}
-		mgr := manager.NewObservations(rt, fix.Store, k, testLogger())
+		mgr := manager.NewObservations(rt.Layout(), fix.Store, k, testLogger())
 
 		result, err := mgr.ListProgramEntries(ctx, bpfman.WithAttached())
 		require.NoError(t, err)
@@ -273,8 +272,7 @@ func TestListProgramEntriesObservesOnlySelectedLinks(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	rt, err := runtime.New(fix.Layout, runtime.NoOpMounter{}, testLogger())
-	require.NoError(t, err)
+	rt := fs.NewFixtureRuntime(fix.Layout)
 	k := &attachmentLookupKernel{KernelOperations: fix.Kernel}
 	mgr, err := manager.New(rt, nil, fix.Store, k, fix.Validator, testLogger())
 	require.NoError(t, err)
@@ -289,18 +287,25 @@ func TestListProgramEntriesObservesOnlySelectedLinks(t *testing.T) {
 	require.Equal(t, []kernel.LinkID{201}, k.lookups)
 }
 
-func TestListUnmanagedProgramEntriesWithoutStore(t *testing.T) {
-	t.Parallel()
+type cancellingInventory struct {
+	platform.KernelOperations
+	cancel context.CancelFunc
+}
 
-	k := newFakeKernel()
-	k.InjectKernelProgram(900, "stray_xdp", bpfman.ProgramTypeXDP)
-	k.InjectKernelProgram(901, "stray_tracepoint", bpfman.ProgramTypeTracepoint)
+func (k cancellingInventory) Programs(context.Context) iter.Seq2[kernel.Program, error] {
+	return func(yield func(kernel.Program, error) bool) {
+		k.cancel()
+		yield(kernel.Program{ID: 900}, nil)
+	}
+}
 
-	result, err := manager.ListUnmanagedProgramEntries(context.Background(), k,
-		bpfman.WithIncludeUnmanaged(), bpfman.WithTypes(bpfman.ProgramTypeXDP))
+func TestListProgramEntriesReportsCancellationDuringInventory(t *testing.T) {
+	fixture := newTestFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	kernel := cancellingInventory{KernelOperations: fixture.Kernel, cancel: cancel}
+	observations := manager.NewObservations(fixture.Manager.Layout(), fixture.Store, kernel, testLogger())
 
-	require.NoError(t, err)
-	require.Len(t, result.Programs, 1)
-	require.Equal(t, kernel.ProgramID(900), result.Programs[0].ProgramID)
-	require.False(t, result.Programs[0].Managed)
+	_, err := observations.ListProgramEntries(ctx, bpfman.WithIncludeUnmanaged())
+	require.ErrorIs(t, err, context.Canceled)
 }

@@ -3,11 +3,12 @@
 use crate::{
     Bytecode, Error, MapDirectory, MapPin, ProgramPin, RuntimeDirectory, RuntimeWriter,
     UnloadArtifacts,
-    artifacts::{BPF_SUPER_MAGIC, Entry, entry, identity, proc_path, validate_map_name},
+    artifacts::{BPF_SUPER_MAGIC, Entry, entry, identity, proc_path},
     directory::{BENEATH, CONFINED, DIRECTORY},
     error::{Failure, io},
     removal::open_owned,
 };
+use bpfman_model::MapPinName;
 use rustix::fs::{FileType, Mode, OFlags, ResolveFlags, fstat, fstatfs, openat2};
 use std::{num::NonZeroU32, os::fd::OwnedFd};
 
@@ -62,6 +63,16 @@ fn names(fd: &OwnedFd) -> Result<Vec<String>, Error> {
     Ok(names)
 }
 
+fn map_names(fd: &OwnedFd) -> Result<Vec<MapPinName>, Error> {
+    names(fd)?
+        .iter()
+        .map(|name| {
+            name.parse()
+                .map_err(|_| Failure::Unsafe("invalid map pin name").into())
+        })
+        .collect()
+}
+
 impl RuntimeWriter<'_> {
     /// Inspect a committed private program's canonical artifact locations.
     /// Call only after validating stored exclusive ownership under this writer.
@@ -86,7 +97,7 @@ impl RuntimeWriter<'_> {
         id: NonZeroU32,
         map_set: NonZeroU32,
         remove_maps: bool,
-        shared: &[String],
+        shared: &[MapPinName],
         inventory: Option<&std::collections::BTreeMap<String, u32>>,
     ) -> Result<UnloadArtifacts, Error> {
         let mut result = UnloadArtifacts {
@@ -144,18 +155,22 @@ impl RuntimeWriter<'_> {
                 {
                     let dir = open_owned(&directory)?;
 
-                    for name in names(&dir)? {
-                        validate_map_name(&name)?;
-                        let receipt =
-                            observe(self, &dir, &format!("fs/maps/{map_set}"), &name, false)?
-                                .ok_or(Failure::Unsafe("map pin disappeared during observation"))?;
+                    for name in map_names(&dir)? {
+                        let receipt = observe(
+                            self,
+                            &dir,
+                            &format!("fs/maps/{map_set}"),
+                            name.as_str(),
+                            false,
+                        )?
+                        .ok_or(Failure::Unsafe("map pin disappeared during observation"))?;
                         let info = kernel
-                            .map_at(crate::PinSource(&proc_path(&dir).join(&name)))
+                            .map_at(crate::PinSource(&proc_path(&open_owned(&receipt)?)))
                             .map_err(Failure::Kernel)?;
 
                         if inventory.map_or_else(
                             || map_ids.as_ref().is_some_and(|ids| !ids.contains(&info)),
-                            |ids| ids.get(&name) != Some(&info),
+                            |ids| ids.get(name.as_str()) != Some(&info),
                         ) {
                             return Err(
                                 Failure::Unsafe("map pin does not belong to this program").into()
@@ -180,15 +195,16 @@ impl RuntimeWriter<'_> {
             };
             if let Some(directory) = shared_directory {
                 for name in shared {
-                    validate_map_name(name)?;
-                    if let Some(receipt) = observe(self, &directory, "fs/shared", name, false)? {
+                    if let Some(receipt) =
+                        observe(self, &directory, "fs/shared", name.as_str(), false)?
+                    {
                         let fd = open_owned(&receipt)?;
                         let info = kernel
                             .map_at(crate::PinSource(&proc_path(&fd)))
                             .map_err(Failure::Kernel)?;
                         if inventory.map_or_else(
                             || map_ids.as_ref().is_some_and(|ids| !ids.contains(&info)),
-                            |ids| ids.get(name) != Some(&info),
+                            |ids| ids.get(name.as_str()) != Some(&info),
                         ) {
                             return Err(Failure::Unsafe(
                                 "shared pin has a different kernel map identity",
@@ -269,11 +285,10 @@ impl RuntimeDirectory {
         };
         let mut result = Vec::new();
 
-        for name in names(&directory)? {
-            validate_map_name(&name)?;
+        for name in map_names(&directory)? {
             let pin = match openat2(
                 &directory,
-                &name,
+                name.as_str(),
                 OFlags::PATH | OFlags::CLOEXEC,
                 Mode::empty(),
                 CONFINED,

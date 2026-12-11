@@ -36,12 +36,12 @@ impl<S: OpenStore> ActiveStore<S> {
         })
     }
 
-    /// Open the selected backend for mutations, initializing or upgrading under writer authority.
+    /// Open a ready store, creating or upgrading it under writer authority when needed.
     pub fn open(backend: S, layout: &RuntimeLayout, timeout: Duration) -> Result<Self, Error> {
         Self::open_with_cancellation(backend, layout, timeout, &crate::Cancellation::new())
     }
 
-    /// Open a store with cancellable admission, including initialization lock waiting.
+    /// Open a ready store with cancellable initialization lock waiting.
     /// Once initialization begins, its atomic publication is allowed to finish.
     #[tracing::instrument(name = "store.open", level = "debug", skip_all, fields(runtime = %layout.root().display()), err)]
     pub fn open_with_cancellation(
@@ -60,7 +60,10 @@ impl<S: OpenStore> ActiveStore<S> {
 
         cancellation.check()?;
 
-        let reader = open_writer(&backend, &runtime, timeout, cancellation)?;
+        let reader = match probe(&backend, &runtime, cancellation)? {
+            Some(reader) => reader,
+            None => open_writer(&backend, &runtime, timeout, cancellation)?,
+        };
         cancellation.check()?;
 
         Ok(Self {
@@ -69,30 +72,47 @@ impl<S: OpenStore> ActiveStore<S> {
             runtime,
         })
     }
+}
 
-    /// Admit an existing store for read commands. Only an older schema can
-    /// require waiting for a writer. Absence leaves the runtime untouched.
-    pub fn open_existing(
-        backend: S,
-        layout: &RuntimeLayout,
-        timeout: Duration,
-        cancellation: &crate::Cancellation,
-    ) -> Result<Option<Self>, Error> {
+fn probe<S: OpenStore>(
+    backend: &S,
+    runtime: &RuntimeDirectory,
+    cancellation: &crate::Cancellation,
+) -> Result<Option<S::Reader>, Error> {
+    retry_open(cancellation, || match backend.open_reader(runtime) {
+        Err(error)
+            if upgrade_required(&error)
+                || error.kind() == bpfman_store::ErrorKind::SetupRequired =>
+        {
+            Ok(None)
+        }
+        result => result,
+    })
+}
+
+fn retry_open<T>(
+    cancellation: &crate::Cancellation,
+    mut open: impl FnMut() -> Result<T, bpfman_store::Error>,
+) -> Result<T, Error> {
+    let mut backoffs = [50, 200, 800].into_iter().map(Duration::from_millis);
+    loop {
         cancellation.check()?;
-        let Some(runtime) =
-            RuntimeDirectory::open_existing(layout.clone()).map_err(filesystem_error)?
-        else {
-            return Ok(None);
+        let error = match open() {
+            Ok(store) => return Ok(store),
+            Err(error) => error,
         };
-        let reader = read_after_upgrade(&runtime, timeout, cancellation, || {
-            backend.open_reader(&runtime)
-        })?;
-        cancellation.check()?;
-        Ok(reader.map(|reader| Self {
-            backend,
-            reader,
-            runtime,
-        }))
+        if error.kind() != bpfman_store::ErrorKind::Contended {
+            return Err(store_error(error));
+        }
+        let Some(delay) = backoffs.next() else {
+            return Err(store_error(error));
+        };
+        tracing::debug!(?delay, "store open busy, retrying");
+        let started = std::time::Instant::now();
+        while let Some(remaining) = delay.checked_sub(started.elapsed()) {
+            cancellation.check()?;
+            std::thread::sleep(remaining.min(Duration::from_millis(10)));
+        }
     }
 }
 
@@ -141,7 +161,10 @@ fn open_writer<S: OpenStore>(
             },
             |writer| {
                 cancellation.check()?;
-                backend.open(&writer).map_err(store_error)
+                match probe(backend, runtime, cancellation)? {
+                    Some(reader) => Ok(reader),
+                    None => retry_open(cancellation, || backend.open(&writer)),
+                }
             },
         )
         .map_err(filesystem_error)?

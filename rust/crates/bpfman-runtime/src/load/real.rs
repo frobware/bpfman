@@ -4,6 +4,7 @@ use super::{LoadEffects, effects::Inputs};
 use crate::{LoadCleanup, load_error::LoadCause};
 use bpfman_core::EffectFailure;
 use bpfman_fs::{Bytecode, RuntimeWriter};
+use bpfman_model::MapPinName;
 use bpfman_model::Symbol;
 use std::num::NonZeroU32;
 
@@ -153,7 +154,7 @@ impl<S: bpfman_store::OpenStore + bpfman_store::CommitLoad, K: bpfman_kernel::Pr
         writer: &RuntimeWriter<'_>,
         prepared: &K::Prepared,
         input: &Inputs<'_>,
-        names: &[String],
+        names: &[MapPinName],
     ) -> Result<Vec<K::MapPin>, EffectFailure<Vec<K::MapPin>, LoadCause>> {
         self.1
             .prepare_maps(
@@ -206,7 +207,7 @@ impl<S: bpfman_store::OpenStore + bpfman_store::CommitLoad, K: bpfman_kernel::Pr
         K::program_id(pin)
     }
 
-    fn map_names(kernel: &Self::Kernel) -> &[String] {
+    fn map_names(kernel: &Self::Kernel) -> &[MapPinName] {
         K::map_names(kernel)
     }
 
@@ -226,7 +227,7 @@ impl<S: bpfman_store::OpenStore + bpfman_store::CommitLoad, K: bpfman_kernel::Pr
         writer: &RuntimeWriter<'_>,
         kernel: &Self::Kernel,
         directory: &K::MapDirectory,
-        name: &str,
+        name: &MapPinName,
     ) -> Result<K::MapPin, EffectFailure<Option<K::MapPin>, LoadCause>> {
         self.1
             .pin_map(writer, kernel, directory, name)

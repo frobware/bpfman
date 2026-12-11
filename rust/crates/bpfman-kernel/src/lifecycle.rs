@@ -2,6 +2,7 @@
 use crate::Error;
 use bpfman_core::EffectFailure;
 use bpfman_fs::{Bytecode, RuntimeWriter};
+use bpfman_model::MapPinName;
 use bpfman_model::{InterfaceName, ProgramSpec, Symbol, Tracepoint, XdpKey, XdpSnapshot};
 use std::{
     collections::BTreeMap,
@@ -20,9 +21,9 @@ pub struct ObjectInfo {
     /// Validated ELF license.
     pub license: String,
     /// Candidate private map names.
-    pub maps: Vec<String>,
+    pub maps: Vec<MapPinName>,
     /// Validated maps declaring PinByName, in lexical order.
-    pub shared_maps: Vec<String>,
+    pub shared_maps: Vec<MapPinName>,
 }
 
 /// Local ELF inspection without kernel mutation or runtime initialization.
@@ -93,7 +94,7 @@ pub trait ProgramResources {
         id: NonZeroU32,
         map_set: NonZeroU32,
         remove_maps: bool,
-        shared: &[String],
+        shared: &[MapPinName],
     ) -> Result<UnloadArtifacts<Self>, Error> {
         if map_set != id || !shared.is_empty() {
             return Err(Error::new(
@@ -144,7 +145,7 @@ pub trait ProgramLoad: ObjectLoader + ProgramResources {
         &self,
         writer: &RuntimeWriter<'_>,
         bytes: &[u8],
-        maps: &[String],
+        maps: &[MapPinName],
         globals: &BTreeMap<String, Vec<u8>>,
         spec: &ProgramSpec,
     ) -> Result<Self::Loaded, Error>;
@@ -154,7 +155,7 @@ pub trait ProgramLoad: ObjectLoader + ProgramResources {
         _writer: &RuntimeWriter<'_>,
         _prepared: &Self::Prepared,
         _bytes: &[u8],
-        shared: &[String],
+        shared: &[MapPinName],
         owner: Option<NonZeroU32>,
     ) -> Acquisitions<Self::MapPin> {
         if shared.is_empty() || owner.is_some() {
@@ -178,11 +179,11 @@ pub trait ProgramLoad: ObjectLoader + ProgramResources {
         &self,
         writer: &RuntimeWriter<'_>,
         bytes: &[u8],
-        maps: &[String],
+        maps: &[MapPinName],
         globals: &BTreeMap<String, Vec<u8>>,
         spec: &ProgramSpec,
         owner: Option<NonZeroU32>,
-        shared: &[String],
+        shared: &[MapPinName],
         _new_shared: &[Self::MapPin],
     ) -> Result<Self::Loaded, Error> {
         if owner.is_some() || !shared.is_empty() {
@@ -201,7 +202,7 @@ pub trait ProgramLoad: ObjectLoader + ProgramResources {
         &self,
         _writer: &RuntimeWriter<'_>,
         _map_set: NonZeroU32,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<Vec<MapPinName>, Error> {
         Ok(Vec::new())
     }
 
@@ -216,7 +217,7 @@ pub trait ProgramLoad: ObjectLoader + ProgramResources {
     }
 
     /// Public ELF maps retained for pinning, including other selections' maps.
-    fn map_names(loaded: &Self::Loaded) -> &[String];
+    fn map_names(loaded: &Self::Loaded) -> &[MapPinName];
     /// Pin one owned program, retaining partial ownership on failure.
     fn pin_program(
         &self,
@@ -238,7 +239,7 @@ pub trait ProgramLoad: ObjectLoader + ProgramResources {
         writer: &RuntimeWriter<'_>,
         loaded: &Self::Loaded,
         directory: &Self::MapDirectory,
-        name: &str,
+        name: &MapPinName,
     ) -> Acquisition<Self::MapPin>;
 }
 

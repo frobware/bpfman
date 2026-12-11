@@ -294,7 +294,7 @@ fn check(cancellation: &Cancellation) -> Result<(), VolumeError> {
 
 fn admit_maps(
     program: &str,
-    requested: &[String],
+    requested: &[bpfman_model::MapPinName],
     pins: &[ObservedMapPin],
     published: Option<&BTreeMap<String, u32>>,
     used: Option<&[u32]>,
@@ -326,7 +326,7 @@ fn admit_maps(
             .ok_or_else(missing)?;
         match &evidence {
             Evidence::Published(inventory) => {
-                let expected = inventory.get(name).ok_or_else(missing)?;
+                let expected = inventory.get(name.as_str()).ok_or_else(missing)?;
                 if pin.id != *expected {
                     return Err(error(
                         VolumeErrorKind::FailedPrecondition,

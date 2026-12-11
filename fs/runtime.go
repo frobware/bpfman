@@ -71,7 +71,8 @@ func (rt Bytecode) mustValid() {
 //
 // This enables upfront validation before operations begin.
 type Runtime struct {
-	layout Layout
+	layout        Layout
+	syntheticPins bool
 }
 
 // NewRuntime creates a Runtime from a validated Layout.
@@ -79,6 +80,19 @@ type Runtime struct {
 // Direct callers must ensure the filesystem is properly initialised.
 func NewRuntime(layout Layout) Runtime {
 	return Runtime{layout: layout}
+}
+
+// NewFixtureRuntime uses ordinary files as pins for fake-kernel tests.
+func NewFixtureRuntime(layout Layout) Runtime {
+	return Runtime{layout: layout, syntheticPins: true}
+}
+
+// OpenScanner opens the runtime's pin tree for one observation.
+func (r Runtime) OpenScanner() (*Scanner, error) {
+	if r.syntheticPins {
+		return r.BPFFS().Scanner(), nil
+	}
+	return OpenMountedScanner(r.BPFFS())
 }
 
 // Layout returns the underlying Layout.

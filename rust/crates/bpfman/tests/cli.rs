@@ -41,8 +41,7 @@ fn invalid_flags_are_rejected_before_opening_the_database() -> Result<(), Box<dy
 }
 
 #[test]
-fn absent_runtime_reads_ignore_the_retired_store_environment()
--> Result<(), Box<dyn std::error::Error>> {
+fn list_initializes_the_database_then_reopens_it() -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     std::fs::write(directory.path().join("config.toml"), "")?;
     let command = || {
@@ -74,8 +73,7 @@ fn absent_runtime_reads_ignore_the_retired_store_environment()
     let programs: serde_json::Value = serde_json::from_slice(&initial.stdout)?;
     assert_eq!(programs["programs"], serde_json::json!([]));
 
-    assert!(!directory.path().join("db").exists());
-    assert!(!directory.path().join(".lock").exists());
+    assert!(directory.path().join("db/store.db").is_file());
 
     let reopened = command().output()?;
 
@@ -807,7 +805,7 @@ fn absent_store_attachment_filters_exclude_kernel_only_programs()
             serde_json::from_slice::<serde_json::Value>(&output.stdout)?,
             serde_json::json!({"programs": []})
         );
-        assert!(!runtime.exists());
+        assert!(runtime.join("db/store.db").is_file());
     }
     Ok(())
 }

@@ -14,6 +14,22 @@ impl Store {
         Self::inspect_path(path, || Self::open_observed(path))
     }
 
+    pub(super) fn inspect_ready(path: &Path) -> Result<Option<Self>, Error> {
+        Self::inspect_path(path, || {
+            let mut connection = connection(path)?;
+            let tx = connection.transaction()?;
+            let version = schema_version(&tx)?;
+            require_supported(version)?;
+            let versions = crate::queries::recorded_migrations(&tx)?;
+            crate::create::require_migration_history(&versions, version)?;
+            if crate::queries::journal_mode(&tx)? != "wal" {
+                return Err(Failure::WalRequired);
+            }
+            tx.commit()?;
+            Ok(Self::with_reader(path, connection, version))
+        })
+    }
+
     pub(super) fn inspect_for_write(
         writer: &bpfman_fs::RuntimeWriter<'_>,
     ) -> Result<Option<(i64, Connection)>, Error> {

@@ -16,6 +16,7 @@ import (
 	"github.com/bpfman/bpfman"
 	"github.com/bpfman/bpfman/dispatcher"
 	"github.com/bpfman/bpfman/e2e/testnet"
+	"github.com/bpfman/bpfman/fs"
 	"github.com/bpfman/bpfman/kernel"
 	"github.com/bpfman/bpfman/manager"
 	"github.com/bpfman/bpfman/platform"
@@ -1049,10 +1050,12 @@ func TestTC_PinByNameMapSharing(t *testing.T) {
 	assert.Equal(t, countA, countB, "shared map: writes via either pin must be observable through both")
 
 	// Verify shared pin cleanup on unload.
-	sharedPinPath := env.Layout.BPFFS().SharedMapPin("tc_stats_map")
+	name, err := fs.ParseMapPinName("tc_stats_map")
+	require.NoError(t, err)
+	sharedPinPath := env.Layout.BPFFS().SharedMapPin(name)
 
 	// The shared pin should exist while both programs are loaded.
-	_, err := os.Stat(sharedPinPath.String())
+	_, err = os.Stat(sharedPinPath.String())
 	require.NoError(t, err, "shared map pin should exist while programs are loaded")
 
 	// Detach links before unloading (unload requires no active links
